@@ -34,7 +34,10 @@ class Predictor:
             ("preprocessing_version", PREPROCESSING_VERSION),
         ):
             if payload.get(key) != expected:
-                raise ValueError(f"teacher 文件的 {key} 与此代码版本不兼容")
+                raise ValueError(
+                    f"teacher 文件的 {key} 与此代码版本不兼容；"
+                    "请使用当前脑电帽 11 通道数据重新训练 Teacher"
+                )
         self.preprocessing = PreprocessingConfig(**payload["preprocessing_config"])
         self.model_config = ModelConfig(**payload["model_config"])
         self.device = resolve_device(device)
@@ -43,7 +46,7 @@ class Predictor:
         self.model.to(self.device).eval()
 
     def predict(self, raw_uv: np.ndarray) -> int:
-        """输入原始 (750, 8) uV，返回 0=左手或 1=右手。"""
+        """输入原始 (750, 11) uV，返回 0=左手或 1=右手。"""
         return self.predict_details(raw_uv).class_id
 
     @torch.inference_mode()

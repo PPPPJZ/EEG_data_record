@@ -7,7 +7,7 @@ def write_readme(config, *, status, quality=None, reason="", stream=None):
     timing = config.protocol
     stream = stream or EEGStreamConfig()
     channels = timing.get("channel_count", stream.channels)
-    mapping = timing.get("acquisition", {}).get("teacher_channels", list(stream.teacher_channels))
+    labels = ", ".join(timing.get("channel_labels", stream.channel_labels))
     rest, trial = timing["rest_seconds"], timing["trial_seconds"]
     text = f"""# 自主学习 EEG 实验记录
 
@@ -46,11 +46,12 @@ H5 为唯一机器可读数据源：
 | self_learning/feedback | 窗口起止样本、模型类别、P(Right)、EMA、速度、位置、耗时及时间 |
 | metadata/json、protocol/json、quality | 信息、协议和质量 |
 
-接收到的全部 EEG 通道保存为 raw_uv，不乘旧设备 ADC 系数、不做额外滤波。
+只保存选定的 11 路 EEG 为 raw_uv，不乘旧设备 ADC 系数、不做额外滤波。
 新文件不创建 filtered_uv；波形继续使用 50 Hz 陷波和两级 5–30 Hz 带通，仅在内存中显示。
 厂家的推流单位须为 uV，上游是否滤波须在厂家程序确认。
-Teacher 输入通道号（从 1 开始、按训练电极顺序）：{mapping or '见 protocol/json 的 acquisition/teacher_channels'}。
-模型只使用映射后的 8 通道 raw_uv：先取 750 点窗口，再按 teacher 参数做窗口内 40 Hz FIR
+显示、保存与 Teacher 输入采用相同电极顺序：{labels}。
+厂家输入行号见 protocol/json 的 acquisition/selected_source_channels。
+模型使用全部 11 路 raw_uv：先取 750 点窗口，再按 teacher 参数做窗口内 40 Hz FIR
 低通和逐通道标准化；不会跨 trial 或组间休息拼窗口。
 window_end_sample 为左闭右开切片的右边界。反馈耗时包含预处理和分类，
 不包含采样积累、加载和浏览器渲染；两条时间轴均为秒，wall_time_s 包含休息。

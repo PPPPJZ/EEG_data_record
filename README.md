@@ -1,7 +1,12 @@
 # 运动想象 EEG 数据采集：pure_MI / tactile_MI / self_learning
 
 Python 按厂家 `ws_server_example.py` 协议接收 WebSocket EEG 推流，
-默认 **32 通道、250 Hz**。浏览器用于实验设置、全部通道的实时波形检查、
+厂家默认推送 **32 通道、250 Hz**；本分支只保留以下 **11 通道**，
+显示、H5 保存、ADFCNN 训练与推理均严格使用此顺序：
+
+`F3、Fz、F4、T3、C3、Cz、C4、T4、P3、Pz、P4`
+
+其他通道在接收端选取后即丢弃。浏览器用于实验设置、11 路实时波形检查、
 运动想象提示和 teacher 光标反馈。支持三种采集模式：
 
 | 模式 | 刺激 |
@@ -84,7 +89,7 @@ python app.py
 3. 在厂家界面点击 **EEG**，确保不是 `NOISE`、`CAL` 或阻抗检测模式，
    并确认厂家界面有持续变化的数据。需要原始数据时按下一节关闭厂家滤波。
 4. 保持厂家程序运行，回到本项目网页，等待出现
-   “已接收厂家 EEG · 32 通道 · 250 Hz”及持续更新的波形。
+   “已接收厂家 EEG · 11 通道 · 250 Hz”及持续更新的波形。
 5. 点击**本项目网页的“开始采集”**，完成实验后在所选输出目录取得
    `motor_imagery.h5` 和会话 `README.md`。
 
@@ -133,8 +138,8 @@ H5 中 `raw_uv` 表示接收值转为 float32、未经过**本项目**滤波，
 上游丢样。厂家缓存与块长度也会影响事件对齐，因此应保持实时短块推流，
 不能仅凭网络连接成功判断数据完整。
 
-地址、通道数、断流超时与 Teacher 通道映射集中在 `config.py` 的
-`EEG_WS_*` / `TEACHER_CHANNELS` 和 `EEGStreamConfig`，也可通过参数覆盖：
+厂家输入地址、通道布局、断流超时集中在 `config.py` 的
+`EEG_WS_*` 和 `EEGStreamConfig`，也可通过参数覆盖：
 
 ```bash
 python app.py --eeg-ws-host 127.0.0.1 --eeg-ws-port 8765 --eeg-channels 32 --eeg-timeout 3
@@ -153,25 +158,31 @@ python app.py --eeg-ws-host 127.0.0.1 --eeg-ws-port 8765 --eeg-channels 32 --eeg
 25–32: X7, X6, X5, X4, X3, X2, X1, A2
 ```
 
-`X7–X1` 保留厂家扩展通道名称。名称同时用于波形标签和新 H5 文件的
-通道元数据，不改变数据顺序、数值或参考方式。默认表位于
-`config.py` 的 `EEG_WS_CHANNEL_LABELS`；更换设备或接线后需重新核对，
-可用 `--eeg-channel-labels "名称1,名称2,..."` 按发送顺序覆盖全部名称。
-其他通道数默认保留 CH 编号，8 通道演示不套用这份 32 通道映射。
+接收端按名称选取厂家第 **1、13、21、5、14、12、22、19、15、11、23** 行
+（从 1 开始），重排为上述 11 路顺序，保持原数值、单位与参考方式。
+默认输入表位于 `config.py` 的 `EEG_WS_CHANNEL_LABELS`；更换设备或接线后需重新核对，
+可用 `--eeg-channel-labels "名称1,名称2,..."` 按发送顺序覆盖全部输入名称。
+`--eeg-channels` 只描述厂家包的行数，不会增加保存或显示的通道数；
+缺少所需电极、名称重复或标签数不符时拒绝启动。
 
-续采仍要求通道名称和顺序与原文件一致；旧版 CH1–CH32 文件可用以下
-PowerShell 命令按原标签启动后续采（已有文件不会自动改名）：
+输出电极定义统一来自 `adfcnn/adfcnn_lib/config.py` 的 `CHANNEL_NAMES`。
+H5 的 `channel_count=11`、`channel_labels` 记录最终列顺序，
+`acquisition.source_channel_labels` 和 `selected_source_channels` 记录来源映射。
+续采要求输出顺序和来源映射一致；本分支不续采旧 8/32 通道文件，已有文件不自动转换。
 
-```powershell
-python app.py --eeg-channel-labels ((1..32 | ForEach-Object { "CH$_" }) -join ",")
-```
-
-新版兼容性已通过本地验证：在独立 Python 3.10 进程中加载上述 EXE
+历史发送模块兼容性测试：在独立 Python 3.10 进程中加载上述 EXE
 内嵌的实际发送模块及其 WebSocket 库，输入 32 通道、250 Hz 的测试数据，
 由本项目接收、生成预览消息并完成单 trial 的 H5 保存；保存值与收到的
 值在 float32 存储精度下逐项一致，畸形包为 0。该验证不依赖厂家 EDF 录制。
-这验证了发送模块与本项目的兼容性，尚不等于已验证实际硬件采样、
+该历史测试验证发送模块与本项目的兼容性，不等于验证实际硬件采样、
 电极质量、上游滤波状态或硬件到事件的同步精度。
+
+2026-11-22 脑电帽实机联调：网页显示固定 11 路，完成左右提示各 1 个 trial，
+H5 为 `(4000, 11)`、250 Hz，采样数覆盖率 100%、异常包 0。该文件直接通过
+ADFCNN 读取、GPU 单 epoch 短训练、权重保存加载和自主学习窗口推理。
+10 条随机窗口 GPU 测速平均 2.78 ms、最大 3.64 ms（含预处理），
+另一次实采窗口反馈为 8.28 ms。仅验证运行链路和速度，不代表分类准确率；
+短训权重为临时测试产物，不作为正式 Teacher。
 
 IDE 的 Python 解释器也应选为 `EEG_hardware`。如果 IDE 提示未安装依赖，
 先核对解释器是否与终端一致：
@@ -245,12 +256,10 @@ bluetoothctl power on
 
 本阶段标签为未知 `-1`，模型反馈单独保存，不代表受试者真实选择。
 模型只用原始 EEG 窗口的 40 Hz FIR 和标准化，与波形显示滤波独立。
-现有 Teacher 固定输入 8 通道，需要先按训练时的电极顺序配置
-`TEACHER_CHANNELS`，或传入 `--teacher-channels`（8 个从 1 开始的通道号，
-以逗号分隔）。映射未配置时真实自主学习会给出错误，不能默认为前 8 通道。
-保存和显示仍保留全部通道，映射保存在 `/protocol/json` 的
-`acquisition.teacher_channels`。续采会校验映射相同。
-离线 ADFCNN 训练器仍要求 8 通道输入，不能直接把 32 通道文件当成旧数据使用。
+Teacher 固定输入 `(750, 11)`，顺序与显示和 H5 完全一致，不再需要
+`TEACHER_CHANNELS` / `--teacher-channels`。离线 ADFCNN 可直接读取本分支
+新采集的 11 通道 H5。旧头环的 8 通道 Teacher 不兼容，须用脑电帽带左右手标签的
+数据重新训练；加载旧权重会明确提示重新训练，不会自动补零或裁剪权重。
 厂家分块大小决定新窗口的到达频率；建议短块推送以获得及时反馈，40 ms
 调度不会创造尚未收到的新采样点。
 控制配置在 `self_learning/control.yaml`，详细使用方法见
@@ -267,7 +276,7 @@ bluetoothctl power on
    - macOS：`/Users/name/EEG_data/S001_tactile`
    - Windows：`C:\EEG_data\S001_tactile`
    - Linux：`/home/name/EEG_data/S001_tactile`
-5. 确认信息后才启动 EEG 接收。设备检查页不限时等待，检查全部通道波形（多通道可滚动）；
+5. 确认信息后才启动 EEG 接收。设备检查页不限时等待，检查选定的 11 路波形（可滚动）；
    `tactile_MI` 同时显示左右马达连接状态，并提供“震动测试”。
 6. 点击“震动测试”：两侧以设置的高档强度恒定震动 **2 秒**，之后自动停止。
    可重复测试；测试期间不能开始采集。
@@ -369,7 +378,7 @@ EEG、事件及 trial 索引结构保持兼容，schema 版本为 **1.4**：
 |---|---|
 | `/metadata/json` | 受试者信息、模式、震动高档、随机种子、状态和运行环境标记 |
 | `/protocol/json` | 时序、滤波、类别、触觉协议及事件编码 |
-| `/eeg/raw_uv` | 250 Hz，默认 32 通道，接收原始微伏数据 `[samples, channels]`，float32 |
+| `/eeg/raw_uv` | 250 Hz，选定 11 通道，接收原始微伏数据 `[samples, 11]`，float32 |
 | `/events/table` | 协议事件时间和对应 EEG 样本索引 |
 | `/trials/table` | 随机序列、block_id、cue 等实际采样边界 |
 | `/haptics/commands` | 震动命令侧别、百分比、trial_id、请求/返回时间、样本索引及成败 |
@@ -420,8 +429,8 @@ python app.py --demo
 ```
 
 三种模式都可演示，EEG 和马达全部模拟，不扫描或控制真实外设。
-演示默认 8 通道，`--eeg-channels 32` 可检查全部 32 通道显示。
-8 通道演示可直接使用 `--mock-teacher`；32 通道演示需显式设置模型通道映射。
+演示与真实采集均只显示和保存相同的 11 路电极。
+自主学习演示可直接使用 `--demo --mock-teacher`。
 快速检查可以按 20 倍速度执行，建议左右各 1 个 trial：
 
 ```bash
@@ -436,7 +445,7 @@ python app.py --demo --time-scale 0.05
 python -m unittest discover -s tests -v
 ```
 
-自动验证覆盖原解码/滤波、真实本地 WebSocket 接收、32 通道原值落盘、
+自动验证覆盖滤波、本地 WebSocket 的 32→11 路选取、原值落盘及电极顺序、
 单客户端限制、超时/错误数据断连、三种模式、休息、中断回滚及原文件续采。
 它不能替代厂家硬件与两侧马达的物理时序验证。
 

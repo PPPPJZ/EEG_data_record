@@ -55,7 +55,7 @@
 ## 信号与滤波
 
 - 数据源：厂家 WebSocket `eeg_data` 推流（模拟模式见 metadata/runtime）
-- 通道：{channel_labels}，共 {channel_count} 个，顺序与接收数据一致
+- 通道：{channel_labels}，共 {channel_count} 个，按固定电极顺序从厂家数据选取；其他通道不保存
 - 采样率：250 Hz
 - 物理单位：uV
 - `/eeg/raw_uv`：接收到、未经本程序滤波的微伏数据；不乘旧设备 ADC 系数

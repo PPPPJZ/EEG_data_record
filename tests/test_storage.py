@@ -36,7 +36,7 @@ class SessionWriterTest(unittest.TestCase):
                 random_seed=9,
             )
             plans = build_trial_plans([CLASS_LEFT])
-            stream = EEGStreamConfig(channels=CHANNEL_COUNT)
+            stream = EEGStreamConfig()
             writer = SessionWriter(config, plans, stream=stream)
             writer.begin_recording()
             writer.append_event(

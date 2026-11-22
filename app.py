@@ -22,13 +22,11 @@ from pydantic import BaseModel, Field
 from config import (
     BREAK_COUNTDOWN_SECONDS,
     BREAK_INSTRUCTION_SECONDS,
-    CHANNEL_COUNT,
     EEGStreamConfig,
     EEG_WS_HOST,
     EEG_WS_PORT,
     EEG_WS_CHANNELS,
     EEG_WS_TIMEOUT_SECONDS,
-    TEACHER_CHANNELS,
     SAMPLE_RATE_HZ,
     CLASS_NONE,
     DEFAULT_BREAK_EVERY_TRIALS,
@@ -118,8 +116,7 @@ class ApplicationService:
         if not demo and time_scale != 1.0:
             raise ValueError("真实采集必须使用 time_scale=1")
         self.demo = demo
-        self.stream = stream or EEGStreamConfig(channels=CHANNEL_COUNT if demo else EEG_WS_CHANNELS)
-        self._teacher_indices: list[int] = []
+        self.stream = stream or EEGStreamConfig()
         self.time_scale = time_scale
         if mock_teacher and not demo:
             raise ValueError("模拟 teacher 只能在 --demo 中启用")
@@ -430,7 +427,7 @@ class ApplicationService:
         if self.feedback is not None and self.feedback.enabled:
             try:
                 self.feedback.append(
-                    raw_uv[self._teacher_indices],
+                    raw_uv,
                     self.writer.sample_count if self.writer else self.feedback.ring.total + raw_uv.shape[1]
                 )
             except ValueError as exc:
@@ -452,15 +449,10 @@ class ApplicationService:
                 else form.dict()
             )
             config = create_session_config(**form_values, mock_teacher=self.mock_teacher)
-            teacher_indices = (
-                [i - 1 for i in self.stream.model_channels(demo=self.demo)]
-                if config.self_learning_enabled else []
-            )
             ensure_empty_output_dir(config.output_dir)
             await self._stop_haptics()
             await self._stop_feedback()
             self.config = config
-            self._teacher_indices = teacher_indices
             self._resume_info = None
             self._parsed_resume = None
             self._start_trial_index = 0
@@ -524,10 +516,6 @@ class ApplicationService:
             await self._stop_feedback()
             await self._stop_source()
             self.config, self.plans = info.config, info.plans
-            self._teacher_indices = (
-                [i - 1 for i in self.stream.model_channels(demo=self.demo)]
-                if info.config.self_learning_enabled else []
-            )
             self.sequence = [p.class_id for p in info.plans]
             self._resume_info = info
             self._start_trial_index = info.cut.completed
@@ -1475,13 +1463,12 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--eeg-ws-host", default=EEG_WS_HOST, help="厂家推流监听地址")
     parser.add_argument("--eeg-ws-port", type=int, default=EEG_WS_PORT, help="厂家推流监听端口，与网页端口独立")
-    parser.add_argument("--eeg-channels", type=int, default=None, help="全部采集通道数，真实默认 32，演示默认 8")
+    parser.add_argument("--eeg-channels", type=int, default=EEG_WS_CHANNELS, help="厂家输入通道数，默认 32；显示、保存和模型始终只用选定的 11 路")
     parser.add_argument(
         "--eeg-channel-labels", default=None,
         help="按厂家 data 行顺序指定通道名（逗号分隔）；32 通道默认使用 YSEEG RAW32 电极名称",
     )
     parser.add_argument("--eeg-timeout", type=float, default=EEG_WS_TIMEOUT_SECONDS, help="有效 EEG 断流超时秒数")
-    parser.add_argument("--teacher-channels", default=None, help="按模型电极顺序指定 8 个采集通道号（从 1 开始，逗号分隔）")
     parser.add_argument("--teacher-device", default="cuda:0", help="Teacher: cuda:0 / cpu")
     parser.add_argument("--mock-teacher", action="store_true", help="仅 --demo：模拟左右概率")
     parser.add_argument(
@@ -1503,16 +1490,12 @@ def main() -> None:
     try:
         stream = EEGStreamConfig(
             host=args.eeg_ws_host, port=args.eeg_ws_port,
-            channels=args.eeg_channels if args.eeg_channels is not None else (CHANNEL_COUNT if args.demo else EEG_WS_CHANNELS),
-            channel_labels=(
+            input_channels=args.eeg_channels,
+            input_channel_labels=(
                 tuple(label.strip() for label in args.eeg_channel_labels.split(","))
                 if args.eeg_channel_labels is not None else ()
             ),
             timeout_seconds=args.eeg_timeout,
-            teacher_channels=(
-                tuple(int(i.strip()) for i in args.teacher_channels.split(","))
-                if args.teacher_channels is not None else TEACHER_CHANNELS
-            ),
         )
     except ValueError as exc:
         parser.error(str(exc))

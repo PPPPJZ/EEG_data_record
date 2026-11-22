@@ -19,6 +19,7 @@ from config import (
     BANDPASS_LOW_HZ,
     BANDPASS_ORDER,
     CHANNEL_COUNT,
+    LEGACY_BLE_CHANNEL_COUNT,
     CONTROL_UUID,
     EEG_DATA_UUID,
     NOTCH_HZ,
@@ -50,7 +51,7 @@ class EEGPacketDecoder:
 
     def __init__(self) -> None:
         self._pending = [
-            deque(maxlen=SAMPLES_PER_PACKET) for _ in range(CHANNEL_COUNT)
+            deque(maxlen=SAMPLES_PER_PACKET) for _ in range(LEGACY_BLE_CHANNEL_COUNT)
         ]
 
     def reset(self) -> None:
@@ -156,7 +157,7 @@ class BLEEEGSource:
         self.on_samples = on_samples
         self.on_status = on_status
         self.decoder = EEGPacketDecoder()
-        self.filter = RealtimeEEGFilter()
+        self.filter = RealtimeEEGFilter(channels=LEGACY_BLE_CHANNEL_COUNT)
         self.running = True
         self.malformed_packets = 0
         self._scan_lock = scan_lock if scan_lock is not None else asyncio.Lock()

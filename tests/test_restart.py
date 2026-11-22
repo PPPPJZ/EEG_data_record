@@ -30,14 +30,15 @@ TIME_SCALE = 0.05
 BLOCK_SIZE = 20
 
 
-def fixture(path: Path, *, completed=18, total=21, break_state="none", channels=8):
+def fixture(path: Path, *, completed=18, total=21, break_state="none"):
+    channels = 11
     config = create_session_config(
         subject_id="RESTART-TEST", experiment_date="2026-10-20", description="恢复原配置",
         left_trials=total // 2, right_trials=total - total // 2,
         output_dir=str(path), random_seed=71, break_every_trials=BLOCK_SIZE,
     )
     plans = build_trial_plans(build_trial_sequence(config), config.break_every_trials)
-    stream = EEGStreamConfig(channels=channels)
+    stream = EEGStreamConfig()
     writer = SessionWriter(config, plans, demo=True, time_scale=TIME_SCALE, stream=stream)
     writer.begin_recording()
     writer.append_event(event_code=EVENT_RECORDING_START, trial_id=-1, class_id=-1,
@@ -98,18 +99,17 @@ class RestartStorageTest(unittest.TestCase):
             with h5py.File(path, "r+") as root:
                 root.attrs["schema_version"] = "1.3"
                 protocol = json.loads(root["protocol/json"][()])
-                protocol.pop("acquisition")
                 protocol.pop("saved_signals")
                 root["protocol/json"][()] = json.dumps(protocol)
                 root["eeg"].create_dataset(
                     "filtered_uv", data=root["eeg/raw_uv"][:] / 2,
-                    maxshape=(None, 8), chunks=(250, 8),
+                    maxshape=(None, 11), chunks=(250, 11),
                 )
             info = parse_resume_path(str(path))
-            info.check_stream(EEGStreamConfig(channels=8), demo=True)
+            info.check_stream(EEGStreamConfig(), demo=True)
             before = load_session(path)["filtered_uv"].copy()
             writer = SessionWriter.resume(info)
-            writer.append_samples(np.full((8, 300), 777.0))
+            writer.append_samples(np.full((11, 300), 777.0))
             writer.finalize(status="incomplete", actual_duration_s=9.2, malformed_packets_at_end=0)
             after = load_session(path)
             np.testing.assert_array_equal(after["filtered_uv"], before[:2000])
@@ -117,23 +117,37 @@ class RestartStorageTest(unittest.TestCase):
             self.assertEqual(after["protocol"]["legacy_filtered_samples"], 2000)
             parse_resume_path(str(path))  # 再次续采也允许短于 raw 的历史前缀。
             with self.assertRaisesRegex(ValueError, "采集源"):
-                info.check_stream(EEGStreamConfig(channels=8), demo=False)
+                info.check_stream(EEGStreamConfig(), demo=False)
 
-    def test_32_channel_resume_preserves_prefix_and_stream_compatibility(self):
+    def test_11_channel_resume_preserves_prefix_and_stream_compatibility(self):
         with tempfile.TemporaryDirectory() as temp:
-            path = fixture(Path(temp) / "wide", completed=1, total=2, channels=32)
+            path = fixture(Path(temp) / "cap11", completed=1, total=2)
             before = load_session(path)["raw_uv"]
             info = parse_resume_path(str(path))
-            info.check_stream(EEGStreamConfig(channels=32), demo=True)
-            with self.assertRaisesRegex(ValueError, "通道"):
-                info.check_stream(EEGStreamConfig(channels=8), demo=True)
+            info.check_stream(EEGStreamConfig(), demo=True)
             writer = SessionWriter.resume(info)
-            writer.append_samples(np.full((32, 250), 123.0))
+            writer.append_samples(np.full((11, 250), 123.0))
             writer.finalize(status="incomplete", actual_duration_s=9, malformed_packets_at_end=0)
             after = load_session(path)
             np.testing.assert_array_equal(after["raw_uv"][:2000], before[:2000])
-            self.assertEqual(after["raw_uv"].shape, (2250, 32))
+            self.assertEqual(after["raw_uv"].shape, (2250, 11))
             self.assertIsNone(after["filtered_uv"])
+
+    def test_resume_rejects_old_channel_layout_and_changed_input_mapping(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = fixture(Path(temp) / "cap11", completed=1, total=2)
+            info = parse_resume_path(str(path))
+            info.protocol["acquisition"]["selected_source_channels"][0] = 2
+            with self.assertRaisesRegex(ValueError, "映射"):
+                info.check_stream(EEGStreamConfig(), demo=True)
+            for count in (8, 32):
+                with h5py.File(path, "r+") as root:
+                    protocol = json.loads(root["protocol/json"][()])
+                    protocol["channel_count"] = count
+                    protocol["channel_labels"] = [f"CH{i+1}" for i in range(count)]
+                    root["protocol/json"][()] = json.dumps(protocol)
+                with self.assertRaisesRegex(ValueError, "11 通道"):
+                    parse_resume_path(str(path))
 
     def test_saved_teacher_hash_checked_before_model_load(self):
         from self_learning.runtime import FeedbackRuntime

@@ -12,7 +12,7 @@ from typing import Callable
 
 import numpy as np
 
-from .control import ControlConfig, CursorController, RawRingBuffer, WINDOW_SAMPLES
+from .control import CHANNELS, ControlConfig, CursorController, RawRingBuffer, WINDOW_SAMPLES
 
 SAMPLE_RATE_HZ = 250
 MIN_SIGNAL_TIMEOUT_SECONDS = 0.25
@@ -104,12 +104,12 @@ class FeedbackRuntime:
                 raise ValueError("本阶段要求 teacher 使用 40 Hz 窗口低通")
         # 所有延迟初始化在设备检查阶段完成，不计入模型测试。
         for _ in range(10):
-            self.predictor.predict_details(np.zeros((750, 8), dtype=np.float32))
+            self.predictor.predict_details(np.zeros((WINDOW_SAMPLES, CHANNELS), dtype=np.float32))
         return {
             "sha256": digest, "device": self.device, "mock": self.mock,
             "model_path": self.model_path,
             "load_and_warmup_ms": (time.perf_counter() - started) * 1000,
-            "raw_window_shape": [750, 8], "sample_rate_hz": 250,
+            "raw_window_shape": [WINDOW_SAMPLES, CHANNELS], "sample_rate_hz": SAMPLE_RATE_HZ,
             "preprocessing": (
                 asdict(self.predictor.preprocessing) if not self.mock else {"mock": True}
             ),
@@ -187,7 +187,7 @@ class FeedbackRuntime:
 
         def run_test():
             rng = np.random.default_rng()
-            windows = rng.normal(0, 20, (10, 750, 8)).astype(np.float32)
+            windows = rng.normal(0, 20, (10, WINDOW_SAMPLES, CHANNELS)).astype(np.float32)
             durations, classes = [], []
             for window in windows:
                 result, ms = self._infer(window)

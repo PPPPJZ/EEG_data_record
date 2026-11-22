@@ -64,7 +64,12 @@ python teacher.py --data "D:\data_record\Haoyu_Xu\pure_MI_1\motor_imagery.h5" --
 
 ## reasoning：原始 3 秒窗口分类
 
-输入必须为 **原始微伏 EEG**，形状严格为 `(750, 8)`，250 Hz，列顺序 `CH1–CH8`，包含完整 cue 后 3 秒数据。不要传入软件已经滤波、裁剪、标准化的信号，不要转置，也不要包含标签列。
+输入必须为 **原始微伏 EEG**，形状严格为 `(750, 11)`，250 Hz，列顺序
+`F3、Fz、F4、T3、C3、Cz、C4、T4、P3、Pz、P4`，包含完整 cue 后 3 秒数据。
+不要传入软件已经滤波、裁剪、标准化的信号，不要转置，也不要包含标签列。
+本分支的训练读取、空间卷积和推理均使用这 11 路。模型版本为
+`adfcnn_cap11_750_v2`；旧头环 8 通道权重不兼容，须用新采集的带标签脑电帽 H5
+重新运行 `teacher.py` 训练。旧 8/32 通道 H5 不会自动裁剪或改名。
 
 分类 ID：`0=left_hand`（左手），`1=right_hand`（右手）。
 
@@ -77,9 +82,9 @@ from reasoning import Predictor
 predictor = Predictor(r"D:\data_record\Haoyu_Xu\pure_MI_1\adfcnn_teacher.pt", device="cuda:0")
 
 # 在开始采集前预热一次，避免首个真实 Feedback 承担库初始化开销。
-predictor.predict(np.zeros((750, 8), dtype=np.float32))
+predictor.predict(np.zeros((750, 11), dtype=np.float32))
 
-# raw_window_uv 由实际采集程序提供，shape=(750, 8)，单位 uV。
+# raw_window_uv 由实际采集程序提供，shape=(750, 11)，单位 uV。
 raw_window_uv = np.asarray(raw_window_uv, dtype=np.float32)
 class_id = predictor.predict(raw_window_uv)
 
@@ -112,7 +117,7 @@ H5 必须包含 `metadata/json`、`protocol/json`、`eeg/raw_uv`、`trials/table
 1. 仅保留已完成、类别为 0/1、边界有效、含完整 750 点窗口的 trial。未完成文件也可训练，只使用有效 trial。results 每类至少需要 5 个，并要求每折左右手数量严格相等；teacher 使用全部有效 trial，每类至少需要 1 个。`class_id=-1` 的 self_learning trial 没有真实标签，不能用于此监督训练。有效窗口含 NaN/Inf 则报错，不静默补零。
 2. 从 `cue_start_sample` 取左闭右开切片 `[start:start+750]`。3 秒按 750 点定义，不增加第 751 点，不重采样。
 3. 每个窗口独立进行 40 Hz 零相位 FIR 低通（MNE，Hamming/firwin，自动滤波长度和过渡带，边缘使用 reflect\_limited）。训练和推理调用同一函数，不使用窗口之外的数据，不跨 trial 或组间休息滤波。
-4. 每个窗口、每个通道独立标准化：`(x - mean) / max(std, 1e-4)`，std 使用 `ddof=0`，输出 float32 `(1, 8, 750)`。不跨 trial 计算均值/方差，不在全部数据上拟合 scaler。
+4. 每个窗口、每个通道独立标准化：`(x - mean) / max(std, 1e-4)`，std 使用 `ddof=0`，输出 float32 `(1, 11, 750)`。不跨 trial 计算均值/方差，不在全部数据上拟合 scaler。
 5. ADFCNN 保留参考实现的双分支和注意力计算：8 个特征，dropout 0.25，卷积 max norm 2.0；两路池化合计 51 个位置，分类器输出两类 log-softmax。
 6. 两个入口独立显式配置相同超参数：训练 2000 epochs，batch size 16，Adam，学习率 0.001，weight decay 0.075；CosineAnnealingLR，`T_max=epochs`（默认 2000）、`eta_min=0`，CrossEntropyLoss。训练 DataLoader 每个 epoch shuffle，保留最后不足一个 batch 的样本。
 7. results 使用平衡五折，每轮四折训练、一折测试，最后一个 epoch 后测试一次。teacher 使用全部有效带标签数据训练，保存最终模型，整个过程不调用评估函数。两个入口都没有 early stopping 或 validation。

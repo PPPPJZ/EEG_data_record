@@ -50,9 +50,9 @@ def load_session(
         if protocol.get("sample_rate_hz") != config.sampling_rate_hz:
             raise ValueError("H5 采样率必须为 250 Hz")
         if protocol.get("channel_count") != len(config.channel_names):
-            raise ValueError("H5 必须包含 8 个通道")
+            raise ValueError("H5 必须包含脑电帽选定的 11 个通道")
         if tuple(protocol.get("channel_labels", [])) != config.channel_names:
-            raise ValueError("H5 通道顺序必须为 CH1–CH8")
+            raise ValueError(f"H5 通道顺序必须为 {', '.join(config.channel_names)}")
         if protocol.get("signal_unit") != config.signal_unit:
             raise ValueError("H5 原始信号单位必须为 uV")
         expected_codes = {str(i): name for i, name in enumerate(config.class_names)}
@@ -60,7 +60,7 @@ def load_session(
             raise ValueError("H5 类别映射必须为 0=left_hand、1=right_hand")
         raw = source["eeg/raw_uv"]
         if raw.ndim != 2 or raw.shape[1] != len(config.channel_names):
-            raise ValueError(f"原始 EEG 必须为 [samples, 8]，实际为 {raw.shape}")
+            raise ValueError(f"原始 EEG 必须为 [samples, {len(config.channel_names)}]，实际为 {raw.shape}")
         trials = source["trials/table"][:]
         fields = {"trial_id", "class_id", "completed", "cue_start_sample", "trial_end_sample"}
         if trials.ndim != 1 or not fields.issubset(trials.dtype.names or ()):

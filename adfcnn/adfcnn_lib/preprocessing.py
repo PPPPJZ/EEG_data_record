@@ -6,7 +6,7 @@ from .config import PreprocessingConfig
 
 
 def preprocess_window(raw_uv: np.ndarray, config: PreprocessingConfig) -> np.ndarray:
-    """(750, 8) 原始 uV -> (1, 8, 750) float32 模型输入。"""
+    """(750, 11) 原始 uV -> (1, 11, 750) float32 模型输入。"""
     values = np.asarray(raw_uv)
     expected = (config.window_samples, len(config.channel_names))
     if values.shape != expected:

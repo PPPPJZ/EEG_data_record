@@ -32,7 +32,7 @@ TEST_TRAINING = TrainingConfig(
 
 def create_session(path: Path) -> None:
     config = PreprocessingConfig()
-    raw = np.random.default_rng(TEST_SEED).normal(0, 10, (12000, 8)).astype(np.float32)
+    raw = np.random.default_rng(TEST_SEED).normal(0, 10, (12000, 11)).astype(np.float32)
     dtype = [
         ("trial_id", "i4"), ("class_id", "i1"), ("completed", "?"),
         ("cue_start_sample", "i8"), ("trial_end_sample", "i8"),
@@ -43,7 +43,7 @@ def create_session(path: Path) -> None:
     trials[-2]["completed"] = False
     trials[-1]["trial_end_sample"] = trials[-1]["cue_start_sample"] + 749
     protocol = {
-        "sample_rate_hz": config.sampling_rate_hz, "channel_count": 8,
+        "sample_rate_hz": config.sampling_rate_hz, "channel_count": 11,
         "channel_labels": list(config.channel_names), "signal_unit": "uV",
         "class_codes": {"0": "left_hand", "1": "right_hand"},
     }
@@ -73,7 +73,7 @@ class PipelineTests(unittest.TestCase):
 
     def test_completed_trials_labels_and_shuffle_stay_aligned(self) -> None:
         session = self.session
-        self.assertEqual(session.inputs.shape, (10, 1, 8, 750))
+        self.assertEqual(session.inputs.shape, (10, 1, 11, 750))
         self.assertEqual(session.summary["excluded_trials"], 2)
         self.assertEqual(session.summary["class_counts"], [5, 5])
         self.assertEqual(set(session.trial_ids.tolist()), set(range(1, 11)))
@@ -125,11 +125,12 @@ class PipelineTests(unittest.TestCase):
             make_folds(session.labels, RESULTS_SEED)
 
     def test_invalid_window_or_nonfinite_values_fail(self) -> None:
-        for values in (np.zeros((8, 750)), np.zeros((749, 8)), np.full((750, 8), np.nan), np.zeros((750, 8), dtype=complex)):
+        for values in (np.zeros((11, 750)), np.zeros((749, 11)), np.zeros((750, 8)),
+                       np.full((750, 11), np.nan), np.zeros((750, 11), dtype=complex)):
             with self.assertRaises(ValueError):
                 preprocess_window(values, self.session.preprocessing)
-        zero = preprocess_window(np.zeros((750, 8)), self.session.preprocessing)
-        np.testing.assert_array_equal(zero, np.zeros((1, 8, 750), dtype=np.float32))
+        zero = preprocess_window(np.zeros((750, 11)), self.session.preprocessing)
+        np.testing.assert_array_equal(zero, np.zeros((1, 11, 750), dtype=np.float32))
 
     def test_mismatched_channel_order_fails(self) -> None:
         with h5py.File(self.path, "r+") as source:
@@ -139,6 +140,28 @@ class PipelineTests(unittest.TestCase):
             source.create_dataset("protocol/json", data=json.dumps(protocol))
         with self.assertRaisesRegex(ValueError, "通道顺序"):
             load_session(self.path)
+
+    def test_old_headband_and_full_cap_layouts_are_rejected(self) -> None:
+        for count in (8, 32):
+            with h5py.File(self.path, "r+") as source:
+                protocol = json.loads(source["protocol/json"][()])
+                protocol["channel_count"] = count
+                source["protocol/json"][()] = json.dumps(protocol)
+            with self.assertRaisesRegex(ValueError, "11"):
+                load_session(self.path)
+        with self.assertRaisesRegex(ValueError, "11 通道"):
+            ModelConfig(num_channels=8)
+        with self.assertRaisesRegex(ValueError, "通道顺序"):
+            PreprocessingConfig(channel_names=tuple(f"CH{i}" for i in range(1, 9)))
+
+    def test_old_teacher_requests_retraining_before_loading_weights(self) -> None:
+        checkpoint = Path(self.temporary.name) / "old_teacher.pt"
+        torch.save({
+            "checkpoint_version": 1, "model_version": "adfcnn_750_v1",
+            "preprocessing_version": "raw_uv_fir40_window_zscore_v1",
+        }, checkpoint)
+        with self.assertRaisesRegex(ValueError, "11 通道数据重新训练"):
+            Predictor(checkpoint, device="cpu")
 
     def test_less_than_five_trials_per_class_fails(self) -> None:
         with self.assertRaisesRegex(ValueError, "每类至少"):
@@ -213,7 +236,7 @@ class PipelineTests(unittest.TestCase):
         rng = np.random.default_rng(TEST_SEED)
         session = SessionData(
             source_path=self.path,
-            inputs=rng.normal(size=(15, 1, 8, 750)).astype(np.float32),
+            inputs=rng.normal(size=(15, 1, 11, 750)).astype(np.float32),
             labels=labels,
             trial_ids=np.arange(101, 116, dtype=np.int64),
             preprocessing=PreprocessingConfig(),

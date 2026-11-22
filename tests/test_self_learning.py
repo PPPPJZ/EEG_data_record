@@ -72,7 +72,7 @@ class ControlTests(unittest.TestCase):
 
     def test_ring_keeps_exactly_latest_raw_window_and_copies(self):
         ring = RawRingBuffer()
-        raw = np.arange(8 * 1200, dtype=np.float32).reshape(8, 1200)
+        raw = np.arange(11 * 1200, dtype=np.float32).reshape(11, 1200)
         ring.append(raw[:, :749])
         self.assertIsNone(ring.snapshot())
         ring.append(raw[:, 749:755])
@@ -99,7 +99,9 @@ class ControlTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "语法错误"):
                 ControlConfig.load(path)
         with self.assertRaises(ValueError):
-            RawRingBuffer().append(np.full((8, 10), np.nan))
+            RawRingBuffer().append(np.full((11, 10), np.nan))
+        with self.assertRaises(ValueError):
+            RawRingBuffer().append(np.ones((8, 750)))
 
 
 class RuntimeTests(unittest.IsolatedAsyncioTestCase):
@@ -120,7 +122,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
 
             runtime.predictor = SlowPredictor()
             runtime.begin()
-            raw = np.arange(8 * 750, dtype=np.float32).reshape(8, 750)
+            raw = np.arange(11 * 750, dtype=np.float32).reshape(11, 750)
             runtime.append(raw[:, :749], 749)
             await asyncio.sleep(0.06)
             self.assertEqual(len(rows), 0)
@@ -128,7 +130,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
             await wait_until(lambda: len(rows) == 1)
             np.testing.assert_array_equal(calls[0][1], raw.T)
             for _ in range(6):
-                runtime.append(np.ones((8, 10)), runtime.sample_end + 10)
+                runtime.append(np.ones((11, 10)), runtime.sample_end + 10)
                 await asyncio.sleep(0.045)
             self.assertGreaterEqual(len(rows), 5)
             intervals = np.diff([r[0] for r in calls])
@@ -171,7 +173,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
 
             runtime.predictor = BlockingPredictor()
             runtime.begin(trial_id=1, context="trial")
-            runtime.append(np.ones((8, 750)), 750)
+            runtime.append(np.ones((11, 750)), 750)
             await wait_until(started.is_set)
             runtime.begin(trial_id=2, context="trial")
             release.set()
@@ -211,6 +213,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
                 await service.test_model()
                 await wait_until(lambda: service.feedback.test_result is not None)
                 self.assertEqual(service.feedback.test_result["count"], 10)
+                self.assertEqual(service.feedback.load_info["raw_window_shape"], [750, 11])
                 await service.preview_feedback("start")
                 await wait_until(lambda: service.feedback.prediction_count > 0)
                 await service.preview_feedback("reset")

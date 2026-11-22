@@ -16,7 +16,7 @@ DEFAULT_DEVICE = "cuda:0"
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", required=True, help="teacher checkpoint 文件路径")
-    parser.add_argument("--window", required=True, help="含 (750, 8) 原始 uV 的 .npy 文件")
+    parser.add_argument("--window", required=True, help="含 (750, 11) 原始 uV 的 .npy 文件")
     parser.add_argument("--device", default=DEFAULT_DEVICE, help="cuda:0 / cuda:N / cpu")
     parser.add_argument("--details", action="store_true", help="同时输出类别名称和两类概率 JSON")
     args = parser.parse_args()

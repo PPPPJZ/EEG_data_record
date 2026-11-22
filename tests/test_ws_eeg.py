@@ -15,7 +15,7 @@ import websockets
 from websockets.exceptions import ConnectionClosed
 
 from app import ApplicationService, SessionForm
-from config import EEGStreamConfig
+from config import CHANNEL_LABELS, EEGStreamConfig, EEG_WS_CHANNEL_LABELS
 from eeg import RealtimeEEGFilter
 from load_session import load_session
 from self_learning.runtime import FeedbackRuntime
@@ -24,6 +24,9 @@ from ws_eeg import WebSocketEEGSource
 
 # 独立测试配置：本机随机端口，32 通道、250 Hz，不接触真实设备。
 CHANNELS = 32
+OUTPUT_CHANNELS = 11
+# 独立列出厂家一基行号，防止测试仅重复实现的索引计算。
+SELECTED = np.array([1, 13, 21, 5, 14, 12, 22, 19, 15, 11, 23]) - 1
 CHUNK = 25
 SAMPLE_RATE = 250
 TIMEOUT = 0.3
@@ -40,31 +43,31 @@ def address(source):
 
 class DecoderTest(unittest.TestCase):
     def test_vendor_electrode_order_reaches_browser_state(self):
-        # 厂家 RAW32/g1 表，按 channel_num 排序；不可按头皮位置重排。
         expected = (
-            "F3", "Fp1", "PG1", "T5", "T3", "F7", "T1", "A1",
-            "Fp2", "PG2", "Pz", "Cz", "Fz", "C3", "P3", "O1",
-            "T2", "T6", "T4", "F8", "F4", "C4", "P4", "O2",
-            "X7", "X6", "X5", "X4", "X3", "X2", "X1", "A2",
+            "F3", "Fz", "F4", "T3", "C3", "Cz", "C4", "T4", "P3", "Pz", "P4",
         )
         service = ApplicationService()
         self.assertEqual(service.stream.channel_labels, expected)
         self.assertEqual(service.state_payload()["eeg"]["channel_labels"], list(expected))
         self.assertEqual(
             ApplicationService(demo=True).stream.channel_labels,
-            tuple(f"CH{i}" for i in range(1, 9)),
+            expected,
         )
+        self.assertEqual(service.stream.channels, 11)
+        np.testing.assert_array_equal(service.stream.selected_indices, SELECTED)
 
     def test_explicit_channel_labels_override_vendor_defaults(self):
-        legacy = tuple(f"CH{i}" for i in range(1, 33))
-        self.assertEqual(EEGStreamConfig(channel_labels=legacy).channel_labels, legacy)
-        self.assertEqual(
-            EEGStreamConfig(channels=3, channel_labels=("C3", "Cz", "C4")).channel_labels,
-            ("C3", "Cz", "C4"),
+        stream = EEGStreamConfig(input_channel_labels=tuple(reversed(EEG_WS_CHANNEL_LABELS)))
+        source = WebSocketEEGSource(lambda *_: None, lambda *_: None, config=stream)
+        raw = np.arange(32 * 5).reshape(32, 5)
+        np.testing.assert_array_equal(
+            source.decode(message(raw[::-1])), raw[SELECTED],
         )
-        for labels in (("C3",), ("C3", "C3", "C4"), ("C3", "", "C4")):
+        self.assertEqual(stream.channel_labels, CHANNEL_LABELS)
+        for labels in (("C3",), ("C3",) * 11, ("",) + CHANNEL_LABELS[1:],
+                       ("CH1",) + CHANNEL_LABELS[1:]):
             with self.subTest(labels=labels), self.assertRaises(ValueError):
-                EEGStreamConfig(channels=3, channel_labels=labels)
+                EEGStreamConfig(input_channels=11, input_channel_labels=labels)
 
     def test_bad_shapes_rates_and_values_rejected(self):
         source = WebSocketEEGSource(lambda *_: None, lambda *_: None)
@@ -83,25 +86,19 @@ class DecoderTest(unittest.TestCase):
             source.decode(json.dumps({"type": "eeg_data", "sample_rate": 250, "data": mixed}))
         self.assertIsNone(source.decode('{"type":"status"}'))
 
-    def test_teacher_mapping_and_batched_window(self):
-        stream = EEGStreamConfig(teacher_channels=(32, 30, 28, 26, 24, 22, 20, 18))
-        self.assertEqual(stream.model_channels(demo=False)[0], 32)
-        with self.assertRaisesRegex(ValueError, "通道"):
-            EEGStreamConfig().model_channels(demo=False)
-        with self.assertRaises(ValueError):
-            EEGStreamConfig(teacher_channels=(1,) * 8)
+    def test_eleven_channel_batched_window(self):
         runtime = FeedbackRuntime("mock", mock=True)
         try:
             runtime.ready = True
             runtime.begin()
             for second in (1.0, 2.0, 3.0):
                 with patch("self_learning.runtime.time.perf_counter", return_value=second):
-                    runtime.append(np.full((8, 250), second), int(second * 250))
+                    runtime.append(np.full((11, 250), second), int(second * 250))
             window = runtime.ring.snapshot()
-            self.assertEqual(window.shape, (750, 8))
+            self.assertEqual(window.shape, (750, 11))
             np.testing.assert_array_equal(window[:, 0], np.repeat([1, 2, 3], 250))
             with patch("self_learning.runtime.time.perf_counter", return_value=6.0):
-                runtime.append(np.zeros((8, 250)), 1000)
+                runtime.append(np.zeros((11, 250)), 1000)
             self.assertIsNone(runtime.ring.snapshot())
         finally:
             runtime.executor.shutdown()
@@ -109,11 +106,9 @@ class DecoderTest(unittest.TestCase):
 
 class WebSocketSourceTest(unittest.IsolatedAsyncioTestCase):
     async def test_teacher_receives_exact_selected_raw_channels(self):
-        selected = (32, 30, 28, 26, 24, 22, 20, 18)
         with tempfile.TemporaryDirectory() as temp:
             service = ApplicationService(
                 demo=True, mock_teacher=True,
-                stream=EEGStreamConfig(teacher_channels=selected),
             )
             try:
                 await service.configure_session(SessionForm(
@@ -125,15 +120,17 @@ class WebSocketSourceTest(unittest.IsolatedAsyncioTestCase):
                 await wait_until(lambda: service.feedback.ready)
                 service.feedback.begin()
                 raw = np.arange(32 * 750, dtype=np.float64).reshape(32, 750)
-                service._on_samples(raw, np.zeros_like(raw))
+                source = WebSocketEEGSource(service._on_samples, lambda *_: None)
+                selected_raw = source.decode(message(raw))
+                service._on_samples(selected_raw, np.zeros_like(selected_raw))
                 np.testing.assert_array_equal(
-                    service.feedback.ring.snapshot(), raw[[i - 1 for i in selected]].T,
+                    service.feedback.ring.snapshot(), raw[SELECTED].T,
                 )
-                self.assertEqual(service.state_payload()["eeg"]["teacher_channels"], list(selected))
+                self.assertEqual(service.state_payload()["eeg"]["teacher_channel_labels"], list(CHANNEL_LABELS))
             finally:
                 await service.stop()
 
-    async def test_all_channels_unscaled_display_filter_single_producer_and_reconnect(self):
+    async def test_selected_channels_unscaled_display_filter_single_producer_and_reconnect(self):
         chunks, states = [], []
         source = WebSocketEEGSource(
             lambda raw, filtered: chunks.append((raw, filtered)),
@@ -150,9 +147,9 @@ class WebSocketSourceTest(unittest.IsolatedAsyncioTestCase):
                 await client.send(message(raw[:, :23]))
                 await client.send(message(raw[:, 23:]))
                 await wait_until(lambda: len(chunks) == 2)
-                np.testing.assert_array_equal(np.hstack([c[0] for c in chunks]), raw)
+                np.testing.assert_array_equal(np.hstack([c[0] for c in chunks]), raw[SELECTED])
                 np.testing.assert_allclose(
-                    np.hstack([c[1] for c in chunks]), RealtimeEEGFilter(channels=32).process(raw),
+                    np.hstack([c[1] for c in chunks]), RealtimeEEGFilter().process(raw[SELECTED]),
                 )
                 async with websockets.connect(address(source)) as second:
                     await second.wait_closed()
@@ -163,7 +160,7 @@ class WebSocketSourceTest(unittest.IsolatedAsyncioTestCase):
             async with websockets.connect(address(source)) as client:
                 await client.send(message(raw))
                 await wait_until(lambda: len(chunks) == 3)
-                np.testing.assert_allclose(chunks[-1][1], RealtimeEEGFilter(channels=32).process(raw))
+                np.testing.assert_allclose(chunks[-1][1], RealtimeEEGFilter().process(raw[SELECTED]))
         finally:
             source.stop()
             await task
@@ -238,13 +235,23 @@ class WebSocketSourceTest(unittest.IsolatedAsyncioTestCase):
                 session = load_session(Path(temp) / "motor_imagery.h5")
                 self.assertEqual(session["status"], "complete")
                 self.assertEqual(session["protocol"]["trial_seconds"], 8)
-                self.assertEqual(session["protocol"]["channel_count"], CHANNELS)
+                self.assertEqual(session["protocol"]["channel_count"], OUTPUT_CHANNELS)
                 self.assertEqual(
                     session["protocol"]["channel_labels"],
                     service.state_payload()["eeg"]["channel_labels"],
                 )
                 np.testing.assert_array_equal(
                     session["raw_uv"], np.hstack(recorded).T.astype(np.float32),
+                )
+                # 每路叠加相同工频，路间差值直接确认原始输入行号和最终列顺序。
+                np.testing.assert_allclose(
+                    session["raw_uv"] - session["raw_uv"][:, :1],
+                    np.broadcast_to(SELECTED - SELECTED[0], session["raw_uv"].shape),
+                    atol=1e-5,
+                )
+                self.assertEqual(
+                    session["protocol"]["acquisition"]["selected_source_channels"],
+                    (SELECTED + 1).tolist(),
                 )
                 self.assertIsNone(session["filtered_uv"])
                 self.assertTrue(session["trials"]["completed"].all())
@@ -285,7 +292,7 @@ class WebSocketSourceTest(unittest.IsolatedAsyncioTestCase):
                         await sender
                     await wait_until(lambda: service.last_outcome == "incomplete")
                 session = load_session(Path(temp) / "motor_imagery.h5")
-                self.assertEqual(session["raw_uv"].shape, (0, CHANNELS))
+                self.assertEqual(session["raw_uv"].shape, (0, OUTPUT_CHANNELS))
                 self.assertIsNone(session["filtered_uv"])
                 self.assertIn("未收到有效数据", session["metadata"]["termination_reason"])
                 info = await service.parse_restart(temp)

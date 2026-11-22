@@ -25,6 +25,7 @@ class WebSocketEEGSource:
         self.config = config or EEGStreamConfig()
         self.on_samples, self.on_status = on_samples, on_status
         self.filter = RealtimeEEGFilter(channels=self.config.channels)
+        self._selected_indices = list(self.config.selected_indices)
         self.malformed_packets = 0
         self.running = True
         self.connected = False
@@ -53,8 +54,8 @@ class WebSocketEEGSource:
             raise ValueError(f"sample_rate 必须为 {SAMPLE_RATE_HZ} Hz，收到 {rate!r}")
         # 先检查类型，避免把字符串、null 或布尔值隐式变成 EEG 数值。
         raw = np.asarray(payload.get("data"))
-        if raw.ndim != 2 or raw.shape[0] != self.config.channels:
-            raise ValueError(f"data 必须为 ({self.config.channels}, samples)，收到 {raw.shape}")
+        if raw.ndim != 2 or raw.shape[0] != self.config.input_channels:
+            raise ValueError(f"data 必须为 ({self.config.input_channels}, samples)，收到 {raw.shape}")
         if not 1 <= raw.shape[1] <= EEG_WS_MAX_CHUNK_SAMPLES:
             raise ValueError(f"每块必须包含 1–{EEG_WS_MAX_CHUNK_SAMPLES} 个采样点")
         if raw.dtype.kind not in "iuf" or any(
@@ -64,7 +65,8 @@ class WebSocketEEGSource:
         raw = raw.astype(np.float64)
         if not np.isfinite(raw).all() or np.any(np.abs(raw) > np.finfo(np.float32).max):
             raise ValueError("EEG 包含非有限值或超出 float32 存储范围")
-        return raw
+        # 此后所有链路只能看到所选 11 路，不能把厂家其余通道写入 H5 或发给浏览器。
+        return raw[self._selected_indices]
 
     async def _handle(self, websocket, _path=None) -> None:
         # 第二个客户端不能覆盖状态或把另一台设备的数据混入同一文件。

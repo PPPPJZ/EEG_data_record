@@ -8,8 +8,10 @@ from pathlib import Path
 import numpy as np
 import yaml
 
+from adfcnn.adfcnn_lib.config import CHANNEL_NAMES
+
 WINDOW_SAMPLES = 750
-CHANNELS = 8
+CHANNELS = len(CHANNEL_NAMES)
 DEFAULT_CONFIG_PATH = Path(__file__).with_name("control.yaml")
 
 
@@ -52,7 +54,7 @@ class ControlConfig:
 
 
 class RawRingBuffer:
-    """采集端 (8, N) -> Predictor 的 (750, 8)，始终复制完整快照。"""
+    """采集端 (11, N) -> Predictor 的 (750, 11)，始终复制完整快照。"""
     def __init__(self):
         self.data = np.empty((WINDOW_SAMPLES, CHANNELS), dtype=np.float32)
         self.reset()
@@ -65,7 +67,7 @@ class RawRingBuffer:
     def append(self, raw_uv: np.ndarray):
         raw = np.asarray(raw_uv, dtype=np.float32)
         if raw.ndim != 2 or raw.shape[0] != CHANNELS or not np.isfinite(raw).all():
-            raise ValueError("原始 EEG 必须为有限的 (8, N) 微伏数组")
+            raise ValueError(f"原始 EEG 必须为有限的 ({CHANNELS}, N) 微伏数组")
         n = raw.shape[1]
         self.total += n
         if n >= WINDOW_SAMPLES:

@@ -13,15 +13,14 @@ python app.py
 本阶段接收厂家 WebSocket EEG，不连接震动手环。默认 teacher 设备为 `cuda:0`；
 CPU 调试可用 `python app.py --teacher-device cpu`。
 
-真实自主学习必须先在根目录 `config.py` 设置 `TEACHER_CHANNELS`，
-或用 `--teacher-channels` 指定 8 个从 1 开始、逗号分隔的采集通道号。
-顺序必须对应 Teacher 训练的电极，不能自动取前 8 通道。配置只改变模型输入，
-原始 EEG 仍保存全部通道。映射写入 H5 `protocol/json` 的
-`acquisition.teacher_channels`，续采必须一致。
+本分支统一使用脑电帽 11 路：`F3、Fz、F4、T3、C3、Cz、C4、T4、P3、Pz、P4`。
+接收端完成选取，显示、保存和模型输入均按此顺序；无需额外配置 Teacher 通道映射。
+厂家来源行号写入 H5 `protocol/json` 的 `acquisition.selected_source_channels`。
+必须使用当前 11 通道数据训练的 Teacher，旧 8 通道权重会被拒绝。
 
-设备检查页显示全部采集通道（默认 32，可滚动）。右上模型指示灯只有在 teacher 加载及预热成功
+设备检查页只显示上述 11 路（可滚动）。右上模型指示灯只有在 teacher 加载及预热成功
 后变绿；模型错误或无有效 EEG 信号时禁止开始。点击模型测试，会逐条处理
-10 个随机 `(750,8)` 原始微伏窗口，报告平均和最大耗时以及是否低于推理间隔。
+10 个随机 `(750,11)` 原始微伏窗口，报告平均和最大耗时以及是否低于推理间隔。
 计时包含 40 Hz FIR、标准化、CPU/GPU 传输、ADFCNN、softmax 和返回概率；
 排除窗口生成和模型加载。这只检查运行和速度，不检查分类准确率。
 
@@ -41,9 +40,9 @@ CPU 调试可用 `python app.py --teacher-device cpu`。
 删除当前未完成 trial、保留完整 trial；组间断连暂停，恢复后手动继续。Esc 中止实验并保存已有数据。
 组间休息、波形显示及空目录保护沿用原流程。
 
-ADFCNN 沿用 `adfcnn.adfcnn_lib.inference.Predictor`。输入原始 `(750,8)` 微伏，
+ADFCNN 沿用 `adfcnn.adfcnn_lib.inference.Predictor`。输入原始 `(750,11)` 微伏，
 先取窗口，再按 teacher 内参数做窗口独立的 40 Hz 零相位 FIR 和逐通道标准化。
-不使用数采显示的 50 Hz 陷波与两级 5–30 Hz 带通信号；不改变已验证的模型代码。
+不使用数采显示的 50 Hz 陷波与两级 5–30 Hz 带通信号；空间卷积覆盖全部 11 个电极。
 模型输出右手概率 `p`，控制信号 `s=2p-1`，负值左移、正值右移。
 teacher 是固定反馈模型，没有在线更新。无 instruction 时，受试者真实选择未知；
 反馈不能证明其想象正确，也不提供准确率评估。
@@ -66,7 +65,7 @@ Windows 不保证硬实时，系统负载和厂家数据块到达都会影响更
 反馈缓冲按块长度容忍正常的推送间隔，建议厂家使用短块推流；
 新数据尚未到达时不会重复推理同一窗口。WebSocket 断流检查见根目录 README。
 
-H5 保存全部通道的 raw_uv、events、trials 和 quality，schema 1.4。
+H5 保存上述 11 路的 raw_uv、events、trials 和 quality，schema 1.4。
 新文件不保存 filtered_uv；50 Hz 陷波和两级 5–30 Hz 带通只用于内存中的波形显示。
 raw_uv 为厂家接收值的 float32 表示，不额外滤波或乘旧 ADC 系数，输入须为 uV。
 厂家上游是否滤波需在厂家程序中确认。
@@ -99,12 +98,10 @@ python -B -m unittest discover -s tests -v
 模拟模式可通过 `--time-scale 0.2` 加速，真实设备禁止时间缩放。
 ADFCNN 自身测试请从 `adfcnn` 目录运行 `python -B -m unittest discover -s tests -v`。
 
-2026-10-20 实测：Windows 11、Python 3.11.17、RTX 5060 Laptop GPU、
-PyTorch 2.11.0+cu128，使用 Zhitong_Liu/tactile_MI 的实际 teacher 和真实 Motren_E。
-10 条随机窗口测速平均 2.71 ms/条，最大 3.44 ms。
-一个完整 trial 保存 2500×8 原始及滤波采样点，覆盖率 100%、异常包 0，
-产生 100 次反馈；连续推理平均 3.83 ms，P95 5.02 ms，更新间隔中位数
-39.89 ms、P95 41.72 ms。首个窗口在运动想象开始后约 3.01 秒返回。
-这验证了运行与速度，不验证模型准确率或自主学习效果。
-根目录 33 项测试与 ADFCNN 8 项测试均通过，浏览器三种模式及完整自主学习
-流程已验证。验证记录使用临时数据目录，没有改写已有受试者文件或模型。
+2026-11-22 脑电帽 11 路实测：Windows、Python 3.11.17、RTX 5060 Laptop GPU、
+PyTorch 2.11.0+cu128。2 个实采 trial 得到 `(4000,11)` H5，直接读取并完成
+1 epoch GPU 短训练与 checkpoint 保存加载。FeedbackRuntime 复用 Predictor，
+完成 10 次预热和 10 条随机窗口测速：平均 2.78 ms、最大 3.64 ms；
+实采 `(750,11)` 窗口反馈耗时 8.28 ms，均包含预处理。
+根目录 54 项测试和 ADFCNN 16 项测试通过，覆盖模拟自主学习及断流/续采。
+该实机测试未评估模型准确率或自主学习效果，短训权重仅用于通路检查并已删除。

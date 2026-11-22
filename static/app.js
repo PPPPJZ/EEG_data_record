@@ -1,7 +1,8 @@
 "use strict";
 
-let channelCount = 8;
-let channelLabels = Array.from({ length: channelCount }, (_, i) => `CH${i + 1}`);
+// 通道数及电极顺序由后端 state.eeg 提供。
+let channelCount = 0;
+let channelLabels = [];
 const SAMPLE_RATE = 250;
 const PREVIEW_SECONDS = 5;
 const PREVIEW_POINTS = SAMPLE_RATE * PREVIEW_SECONDS;
@@ -720,7 +721,7 @@ function canvasMetrics(canvas) {
 }
 
 function drawPreview() {
-  if (!deviceView.hidden && previewNeedsDraw) {
+  if (!deviceView.hidden && previewNeedsDraw && channelCount > 0) {
     const { context, width, height } = canvasMetrics(waveformCanvas);
     context.clearRect(0, 0, width, height);
     context.fillStyle = "#f8fafb";

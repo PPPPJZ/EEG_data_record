@@ -8,6 +8,7 @@ import numpy as np
 from config import (
     ADC_UV_PER_LSB,
     CHANNEL_COUNT,
+    LEGACY_BLE_CHANNEL_COUNT,
     SAMPLE_RATE_HZ,
     SAMPLES_PER_PACKET,
 )
@@ -35,9 +36,9 @@ def make_packet(values: np.ndarray, flags: int = 0x03) -> bytes:
 class PacketDecoderTest(unittest.TestCase):
     def test_decodes_raw_eight_channel_microvolts(self) -> None:
         values = np.arange(
-            CHANNEL_COUNT * SAMPLES_PER_PACKET,
+            LEGACY_BLE_CHANNEL_COUNT * SAMPLES_PER_PACKET,
             dtype=np.int32,
-        ).reshape(CHANNEL_COUNT, SAMPLES_PER_PACKET)
+        ).reshape(LEGACY_BLE_CHANNEL_COUNT, SAMPLES_PER_PACKET)
 
         decoded = EEGPacketDecoder().feed(make_packet(values))
 

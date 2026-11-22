@@ -169,7 +169,7 @@ class PipelineTest(unittest.IsolatedAsyncioTestCase):
             session = load_session(output_dir / "motor_imagery.h5")
             event_codes = set(session["events"]["event_code"].tolist())
             self.assertEqual(session["status"], "complete")
-            self.assertEqual(session["raw_uv"].shape[1], 8)
+            self.assertEqual(session["raw_uv"].shape[1], 11)
             self.assertIsNone(session["filtered_uv"])
             self.assertGreater(session["raw_uv"].shape[0], 1_700)
             self.assertLess(session["raw_uv"].shape[0], 2_300)

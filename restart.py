@@ -94,10 +94,10 @@ class ResumeInfo:
         source = acquisition.get("source", "simulated" if self.metadata["runtime"]["demo"] else "ble")
         if source != ("simulated" if demo else "websocket"):
             raise ValueError("原文件采集源与当前服务不一致，旧 BLE 数据不能与新 WebSocket 设备混合续采")
-        if self.config.self_learning_enabled:
-            previous = acquisition.get("teacher_channels", list(range(1, 9)))
-            if previous != list(stream.model_channels(demo=demo)):
-                raise ValueError("Teacher 通道映射与原实验不一致")
+        current = stream.metadata(demo=demo)
+        for key in ("source_channel_count", "source_channel_labels", "selected_source_channels"):
+            if acquisition.get(key) != current[key]:
+                raise ValueError("厂家输入通道布局或选取映射与原实验不一致")
 
     def payload(self) -> dict:
         c, total, n = self.cut.completed, self.config.total_trials, self.config.break_every_trials
@@ -194,7 +194,8 @@ def parse_resume_path(value: str) -> ResumeInfo:
             if any(protocol[k] != v for k, v in expected_signal.items()):
                 raise ValueError("文件的采样率、通道、单位或显示滤波设置与当前采集程序不兼容")
             channels = protocol["channel_count"]
-            constants.EEGStreamConfig(channels=channels, channel_labels=tuple(protocol["channel_labels"]))
+            if channels != constants.CHANNEL_COUNT or tuple(protocol["channel_labels"]) != constants.CHANNEL_LABELS:
+                raise ValueError("本分支仅支持固定顺序的脑电帽 11 通道文件，不能续采旧 8/32 通道文件")
             for key, dtype in (("trials/table", TRIAL_DTYPE), ("events/table", EVENT_DTYPE),
                                ("haptics/commands", HAPTIC_COMMAND_DTYPE)):
                 dataset = root[key]
