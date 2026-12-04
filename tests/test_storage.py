@@ -16,6 +16,8 @@ from config import (
     EVENT_RECORDING_START,
     EVENT_TRIAL_END,
     EVENT_TRIAL_START,
+    MODE_SWITCH_PURE_MI,
+    MODE_TACTILE_MI_V2,
 )
 from experiment import build_trial_plans, create_session_config
 from load_session import extract_trial, load_session
@@ -23,6 +25,80 @@ from storage import SessionWriter, ensure_empty_output_dir, write_session_readme
 
 
 class SessionWriterTest(unittest.TestCase):
+    def _record_trial(self, mode, phases):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        config = create_session_config(
+            subject_id="WINDOWS", experiment_date="2026-12-04", description="",
+            left_trials=1, right_trials=0, output_dir=temporary.name, experiment_mode=mode,
+        )
+        plans = build_trial_plans([CLASS_LEFT], experiment_mode=mode)
+        writer = SessionWriter(config, plans)
+        writer.begin_recording()
+        for index, (code, planned, sample, boundary) in enumerate(phases):
+            # 每个值等于文件中的采样索引，刻意让分块边界偏离标称时间。
+            values = np.arange(writer.sample_count, sample)
+            if values.size:
+                writer.append_samples(np.tile(values, (CHANNEL_COUNT, 1)))
+            actual = planned + index * 0.001
+            position = writer.append_event(
+                event_code=code, trial_id=1, class_id=CLASS_LEFT,
+                planned_time_s=planned, actual_time_s=actual,
+            )
+            if boundary:
+                writer.mark_trial_boundary(
+                    trial_id=1, boundary=boundary, actual_time_s=actual, sample_index=position,
+                )
+        writer.finalize(status="complete", actual_duration_s=actual, malformed_packets_at_end=0)
+        readme = write_session_readme(config, plans, status="complete").read_text(encoding="utf-8")
+        return load_session(writer.path), readme
+
+    def test_v2_preserves_stimulation_and_quiet_interval_outside_imagery(self):
+        session, readme = self._record_trial(MODE_TACTILE_MI_V2, [
+            (110, 0, 0, "rest_start"), (120, 2.5, 617, None), (130, 5.5, 1371, None),
+            (210, 6.5, 1621, "cue_start"), (300, 8, 1997, "cue_end"), (400, 12, 2998, "trial_end"),
+        ])
+        for window, start, end in (
+            ("whole_trial", 0, 2998), ("stimulation", 617, 1371),
+            ("post_stimulation_rest", 1371, 1621), ("motor_imagery", 1621, 2998),
+            ("arrow_visible", 1621, 1997), ("imagery_black", 1997, 2998),
+        ):
+            np.testing.assert_array_equal(extract_trial(session, 1, window=window)[:, 0], np.arange(start, end))
+        self.assertIn("静息感受震动", readme)
+        self.assertIn("6.5–8 s", readme)
+        self.assertIn("运动想象期间不震动", readme)
+
+    def test_switch_uses_three_actual_windows_and_rejects_corrupted_events(self):
+        session, readme = self._record_trial(MODE_SWITCH_PURE_MI, [
+            (110, 0, 0, "rest_start"), (210, 3, 745, "cue_start"), (300, 4, 995, "cue_end"),
+            (310, 5, 1241, None), (210, 6, 1497, None), (300, 7, 1743, None),
+            (310, 8, 1996, None), (210, 9, 2249, None), (300, 10, 2501, None),
+            (400, 11, 2749, "trial_end"),
+        ])
+        self.assertEqual(len(session["trials"]), 1)
+        self.assertEqual(extract_trial(session, 1).shape, (2749, CHANNEL_COUNT))
+        self.assertIn("5–6 s", readme)
+        self.assertIn("8–9 s", readme)
+        self.assertIn("segment=i", readme)
+        for i, (cue, black, stop) in enumerate(((745, 995, 1241), (1497, 1743, 1996), (2249, 2501, 2749)), 1):
+            for window, start, end in (
+                ("motor_imagery", cue, stop), ("arrow_visible", cue, black), ("imagery_black", black, stop),
+            ):
+                actual = extract_trial(session, 1, window=window, segment=i)
+                np.testing.assert_array_equal(actual[:, 0], np.arange(start, end))
+        for segment in (None, 0, 4, True):
+            with self.assertRaisesRegex(ValueError, "segment"):
+                extract_trial(session, 1, window="motor_imagery", segment=segment)
+        original = session["events"]
+        for key, index, value in (
+            ("event_code", 4, 220), ("class_id", 5, 1), ("sample_index", 5, 1),
+            ("sample_index", 1, 746), ("planned_time_s", 5, 6.8), ("actual_time_s", 6, np.nan),
+        ):
+            session["events"] = original.copy()
+            session["events"][key][index] = value
+            with self.subTest(key=key, index=index), self.assertRaises(ValueError):
+                extract_trial(session, 1, window="motor_imagery", segment=2)
+
     def test_writes_self_contained_hdf5_and_trial_boundaries(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             output_dir = Path(temporary) / "session"

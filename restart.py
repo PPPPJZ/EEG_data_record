@@ -11,8 +11,55 @@ import numpy as np
 
 import config as constants
 from adfcnn.adfcnn_lib.channels import validate_channel_layout
-from experiment import SessionConfig, TrialPlan
+from experiment import SessionConfig, TrialPlan, first_cue_offset, protocol_dict
 from storage import EVENT_DTYPE, TRIAL_DTYPE, HAPTIC_COMMAND_DTYPE, FEEDBACK_DTYPE
+from trial_windows import trial_windows
+
+
+def _timing_summary(protocol: dict) -> str:
+    mode = protocol["experiment_mode"]
+    rest = f"休息 {protocol['rest_seconds']:g} 秒"
+    if mode == constants.MODE_TACTILE_MI_V2:
+        return (
+            f"{rest}，同侧震动 {protocol['pre_cue_stimulation_seconds']:g} 秒，"
+            f"停振 {protocol['pre_cue_pause_seconds']:g} 秒，"
+            f"想象 {protocol['motor_imagery_window_seconds']:g} 秒"
+        )
+    if mode == constants.MODE_SWITCH_PURE_MI:
+        return (
+            f"{rest}，{protocol['imagery_repetitions']} 次同向想象"
+            f"（每次箭头 {protocol['cue_visible_seconds']:g} 秒、黑屏 {protocol['imagery_black_seconds']:g} 秒），"
+            f"相邻两次之间休息 {protocol['inter_imagery_rest_seconds']:g} 秒"
+        )
+    return f"{rest}，任务 {protocol['motor_imagery_window_seconds']:g} 秒"
+
+
+def _validate_multistage_protocol(config: SessionConfig, protocol: dict) -> None:
+    """只允许在相同阶段安排下继续，避免改变已采和待采 trial 的含义。"""
+    expected = protocol_dict(
+        config.break_every_trials, experiment_mode=config.experiment_mode,
+        haptic_intensity=config.haptic_intensity,
+    )
+    for key in (
+        "rest_seconds", "pre_cue_stimulation_seconds", "pre_cue_pause_seconds",
+        "cue_visible_seconds", "imagery_black_seconds", "imagery_repetitions",
+        "inter_imagery_rest_seconds", "motor_imagery_window_seconds",
+        "task_span_seconds", "trial_seconds",
+    ):
+        if protocol.get(key) != expected[key]:
+            raise ValueError(f"原文件的阶段时序与实验模式不一致：{key}")
+    for key in ("enabled", "window"):
+        if protocol["haptic_stimulation"].get(key) != expected["haptic_stimulation"][key]:
+            raise ValueError("原文件的震动阶段与实验模式不一致")
+
+
+def _validate_completed_stages(trials: np.ndarray, events: np.ndarray, mode: str) -> None:
+    # 用每个 trial 的起点一次切分事件，避免为每个 trial 重扫整张表。
+    starts = np.flatnonzero(events["event_code"] == constants.EVENT_TRIAL_START)
+    if len(starts) != len(trials):
+        raise ValueError("完整 trial 的开始事件数与记录不符")
+    for row, start, end in zip(trials, starts, [*starts[1:], len(events)]):
+        trial_windows(row, events[start:end], mode)
 
 
 def file_stamp(path: Path) -> tuple:
@@ -121,6 +168,7 @@ class ResumeInfo:
             "break_every_trials": n, "trials_before_break": before_break,
             "remaining_breaks": breaks, "remaining_seconds": seconds,
             "trial_seconds": self.protocol["trial_seconds"],
+            "timing_summary": _timing_summary(self.protocol),
             "rest_seconds": self.protocol["rest_seconds"],
             "task_seconds": self.protocol["motor_imagery_window_seconds"],
             "left_trials": self.config.left_trials, "right_trials": self.config.right_trials,
@@ -160,7 +208,7 @@ def parse_resume_path(value: str) -> ResumeInfo:
                 **{k: v for k, v in metadata.items() if k in names},
                 output_dir=path.parent, saved_protocol=protocol,
             )
-            if config.experiment_mode not in {"pure_MI", "tactile_MI", "self_learning"}:
+            if config.experiment_mode not in constants.EXPERIMENT_MODES:
                 raise ValueError("未知实验模式")
             if not 1 <= config.total_trials <= 10_000 or not 1 <= config.break_every_trials <= 10_000:
                 raise ValueError("trial 数量或休息间隔无效")
@@ -173,16 +221,27 @@ def parse_resume_path(value: str) -> ResumeInfo:
                     raise ValueError(f"无效的实验时长：{key}")
             if protocol["trial_seconds"] <= 0 or protocol["motor_imagery_window_seconds"] <= 0:
                 raise ValueError("trial 或任务时长必须大于零")
-            if not math.isclose(protocol["rest_seconds"] + protocol["motor_imagery_window_seconds"], protocol["trial_seconds"]):
-                raise ValueError("trial 时长与休息/任务时长不一致")
-            if config.self_learning_enabled:
-                if protocol["cue_visible_seconds"] != 0 or protocol["imagery_black_seconds"] != 0:
-                    raise ValueError("自主学习不应包含指令阶段")
-            elif not math.isclose(
-                protocol["cue_visible_seconds"] + protocol["imagery_black_seconds"],
-                protocol["motor_imagery_window_seconds"],
-            ):
-                raise ValueError("指令和黑屏时长与任务窗口不一致")
+            if type(protocol.get("imagery_repetitions", 1)) is not int:
+                raise ValueError("想象重复次数必须为整数")
+            multistage = config.experiment_mode in {constants.MODE_TACTILE_MI_V2, constants.MODE_SWITCH_PURE_MI}
+            if multistage:
+                _validate_multistage_protocol(config, protocol)
+            else:
+                # 旧文件没有新增的阶段字段，仍按原文件保存的时长恢复。
+                task = protocol["motor_imagery_window_seconds"]
+                if (protocol.get("pre_cue_stimulation_seconds", 0) != 0
+                        or protocol.get("pre_cue_pause_seconds", 0) != 0
+                        or protocol.get("imagery_repetitions", 1) != 1
+                        or protocol.get("inter_imagery_rest_seconds", 0) != 0
+                        or protocol.get("task_span_seconds", task) != task):
+                    raise ValueError("实验模式与阶段设置不一致")
+                if not math.isclose(protocol["rest_seconds"] + task, protocol["trial_seconds"]):
+                    raise ValueError("trial 时长与休息/任务时长不一致")
+                if config.self_learning_enabled:
+                    if protocol["cue_visible_seconds"] != 0 or protocol["imagery_black_seconds"] != 0:
+                        raise ValueError("自主学习不应包含指令阶段")
+                elif not math.isclose(protocol["cue_visible_seconds"] + protocol["imagery_black_seconds"], task):
+                    raise ValueError("指令和黑屏时长与任务窗口不一致")
             expected_signal = {
                 "sample_rate_hz": constants.SAMPLE_RATE_HZ, "signal_unit": "uV",
                 "filtered_signal": {
@@ -229,11 +288,12 @@ def parse_resume_path(value: str) -> ResumeInfo:
             if len(trials) != config.total_trials:
                 raise ValueError("trial 计划不完整")
             plans = [TrialPlan(**{f.name: row[f.name].item() for f in fields(TrialPlan)}) for row in trials]
+            cue_offset = first_cue_offset(protocol)
             for i, p in enumerate(plans):
                 expected = [
                     i * protocol["trial_seconds"],
-                    i * protocol["trial_seconds"] + protocol["rest_seconds"],
-                    i * protocol["trial_seconds"] + protocol["rest_seconds"] + protocol["cue_visible_seconds"],
+                    i * protocol["trial_seconds"] + cue_offset,
+                    i * protocol["trial_seconds"] + cue_offset + protocol["cue_visible_seconds"],
                     (i + 1) * protocol["trial_seconds"],
                 ]
                 if (p.trial_id != i + 1 or p.block_id != i // config.break_every_trials + 1
@@ -264,6 +324,8 @@ def parse_resume_path(value: str) -> ResumeInfo:
                     or np.any(kept["sample_index"] < 0) or np.any(kept["sample_index"] > cut.samples)
                     or not np.isfinite(kept["wall_time_s"]).all()):
                 raise ValueError("事件编号或索引损坏")
+            if multistage:
+                _validate_completed_stages(trials[:cut.completed], kept, config.experiment_mode)
             haptic = protocol["haptic_stimulation"]
             if config.tactile_enabled:
                 if (haptic["motor_names"] != {str(k): v for k, v in constants.HAPTIC_DEVICE_NAMES.items()}

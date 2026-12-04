@@ -19,6 +19,8 @@ from config import (
     EVENT_RECORDING_START, EVENT_TRIAL_START, EVENT_CUE_LEFT, EVENT_CUE_RIGHT,
     EVENT_CUE_END, EVENT_TRIAL_END, EVENT_RECORDING_ABORTED,
     EVENT_BREAK_INSTRUCTION_START, EVENT_BREAK_MONITOR_START, EVENT_BREAK_END,
+    EVENT_SWITCH_REST, EVENT_STIM_STOP,
+    MODE_SWITCH_PURE_MI, MODE_TACTILE_MI_V2,
 )
 from experiment import create_session_config, build_trial_sequence, build_trial_plans
 from load_session import load_session, print_summary
@@ -94,6 +96,29 @@ def digest(path):
 
 
 class RestartStorageTest(unittest.TestCase):
+    def test_resume_rejects_inconsistent_phase_timing_before_any_trial(self):
+        for mode, key in (
+            (MODE_SWITCH_PURE_MI, "inter_imagery_rest_seconds"),
+            (MODE_TACTILE_MI_V2, "pre_cue_pause_seconds"),
+        ):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as temp:
+                config = create_session_config(
+                    subject_id="TIMING", experiment_date="2026-10-20", description="",
+                    left_trials=1, right_trials=0, experiment_mode=mode, output_dir=temp,
+                )
+                plans = build_trial_plans([0], experiment_mode=mode)
+                writer = SessionWriter(config, plans, demo=True)
+                writer.finalize(status="incomplete", actual_duration_s=0, malformed_packets_at_end=0)
+                self.assertEqual(parse_resume_path(str(writer.path)).cut.completed, 0)
+                with h5py.File(writer.path, "r+") as root:
+                    protocol = json.loads(root["protocol/json"][()])
+                    protocol[key] = 0
+                    root["protocol/json"][()] = json.dumps(protocol)
+                before = digest(writer.path)
+                with self.assertRaisesRegex(ValueError, key):
+                    parse_resume_path(str(writer.path))
+                self.assertEqual(digest(writer.path), before)
+
     def test_legacy_filtered_prefix_is_readable_but_never_extended(self):
         with tempfile.TemporaryDirectory() as temp:
             path = fixture(Path(temp) / "legacy", completed=1, total=2)
@@ -284,11 +309,18 @@ class RestartPipelineTest(unittest.IsolatedAsyncioTestCase):
     async def test_trial_19_resumes_two_then_break_and_appends_same_file(self):
         with tempfile.TemporaryDirectory() as temp:
             path = fixture(Path(temp) / "session")
+            # 新模式出现前的原始文件不包含重复想象和前置震动字段。
+            with h5py.File(path, "r+") as root:
+                protocol = json.loads(root["protocol/json"][()])
+                for key in ("pre_cue_stimulation_seconds", "pre_cue_pause_seconds",
+                            "imagery_repetitions", "inter_imagery_rest_seconds", "task_span_seconds"):
+                    protocol.pop(key, None)
+                root["protocol/json"][()] = json.dumps(protocol)
             original = load_session(path)
             service = ApplicationService(demo=True, time_scale=TIME_SCALE)
             try:
                 # 修改当前默认值不应影响旧文件恢复的时长。
-                with patch("experiment.TRIAL_SECONDS", 88), patch("experiment.REST_SECONDS", 22):
+                with patch("experiment.REST_SECONDS", 22), patch("experiment.CUE_SECONDS", 3):
                     await self.ready_resume(service, path)
                     self.assertEqual(service.timing["trial_seconds"], 8)
                     self.assertEqual(service.timing["rest_seconds"], 2.5)
@@ -358,19 +390,24 @@ class RestartPipelineTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result["trials"][20]["rest_start_sample"], 40000)
 
     async def test_device_disconnect_rolls_back_all_modes_and_can_repeat(self):
-        for mode in ("pure_MI", "tactile_MI", "self_learning"):
+        for mode, interrupted_stage in (
+            ("pure_MI", "cue"), ("tactile_MI", "cue"), ("self_learning", "self_learning"),
+            (MODE_TACTILE_MI_V2, "sensation"), (MODE_SWITCH_PURE_MI, "switch_rest"),
+        ):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as temp:
                 folder = Path(temp) / "session"
+                tactile = mode in {"tactile_MI", MODE_TACTILE_MI_V2}
                 service = ApplicationService(demo=True, time_scale=0.1, mock_teacher=mode == "self_learning")
                 try:
                     await service.configure_session(SessionForm(
                         subject_id="DISCONNECT", experiment_date="2026-10-20", experiment_mode=mode,
                         left_trials=2, right_trials=0, learning_trials=2, output_dir=str(folder),
+                        break_every_trials=1 if mode == MODE_SWITCH_PURE_MI else BLOCK_SIZE,
                     ))
                     await wait_until(lambda: service.state_payload()["can_start"])
                     await service.start_experiment()
-                    await wait_until(lambda: service._trial_index == 1 and service.stage in {"cue", "self_learning"})
-                    if mode == "tactile_MI":
+                    await wait_until(lambda: service._trial_index == 1 and service.stage == interrupted_stage)
+                    if tactile:
                         service.haptics._disconnected(0)
                     else:
                         service._on_source_status("模拟 EEG 断连", False)
@@ -383,14 +420,22 @@ class RestartPipelineTest(unittest.IsolatedAsyncioTestCase):
                     self.assertNotIn(EVENT_RECORDING_ABORTED, first["events"]["event_code"])
                     if mode == "self_learning":
                         self.assertTrue(np.all(first["feedback"]["trial_id"] == 1))
-                    if mode == "tactile_MI":
+                    if tactile:
                         self.assertFalse(np.any(first["haptic_commands"]["trial_id"] == 2))
+                    if mode in {MODE_SWITCH_PURE_MI, MODE_TACTILE_MI_V2}:
+                        info = parse_resume_path(str(path)).payload()
+                        self.assertEqual(info["next_trial_id"], 2)
+                        self.assertEqual(info["remaining_breaks"], 0)
+                        self.assertEqual(info["remaining_seconds"], 11 if mode == MODE_SWITCH_PURE_MI else 12)
+                        self.assertIn("同向" if mode == MODE_SWITCH_PURE_MI else "停振", info["timing_summary"])
+                        self.assertFalse(np.any(first["events"]["trial_id"] == 2))
+                        self.assert_invalid_stage_rejected(path, mode)
                     # 续采又断一次，再次继续，已完成的 trial 始终不变。
                     with patch("self_learning.control.ControlConfig.load", side_effect=AssertionError("不得读取新 YAML")):
                         await self.ready_resume(service, path)
                     if mode == "self_learning":
                         self.assertEqual(service.feedback.state_payload()["config"], first["feedback_config"]["config"])
-                    if mode == "tactile_MI":
+                    if tactile:
                         self.assertEqual(service.haptics.protocol, first["protocol"]["haptic_stimulation"])
                     await service.start_experiment()
                     await wait_until(lambda: service._trial_index == 1 and service.stage == "rest")
@@ -407,10 +452,33 @@ class RestartPipelineTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(final["status"], "complete")
                 self.assertTrue(final["trials"]["completed"].all())
                 np.testing.assert_array_equal(final["raw_uv"][:len(first["raw_uv"])], first["raw_uv"])
+                if mode == MODE_SWITCH_PURE_MI:
+                    codes = final["events"]["event_code"]
+                    self.assertEqual(np.count_nonzero(codes == EVENT_BREAK_END), 1)
+                    self.assertEqual(np.count_nonzero(codes == EVENT_CUE_LEFT), 6)
+                    self.assertEqual(np.count_nonzero(codes == EVENT_SWITCH_REST), 4)
+                if mode == MODE_TACTILE_MI_V2:
+                    self.assertEqual(np.count_nonzero(final["events"]["event_code"] == EVENT_STIM_STOP), 2)
                 history = (folder / "README.md").read_text(encoding="utf-8")
                 self.assertEqual(history.count("<!-- interruption:"), 2)
                 with self.assertRaisesRegex(ValueError, "complete"):
                     parse_resume_path(str(path))
+
+    def assert_invalid_stage_rejected(self, path, mode):
+        # 仅破坏额外阶段事件，保留 trial 表中的首次箭头和结束边界。
+        damaged = path.with_name("damaged.h5")
+        damaged.write_bytes(path.read_bytes())
+        code = EVENT_SWITCH_REST if mode == MODE_SWITCH_PURE_MI else EVENT_STIM_STOP
+        with h5py.File(damaged, "r+") as root:
+            events = root["events/table"]
+            index = int(np.flatnonzero(events["event_code"] == code)[0])
+            row = events[index]
+            row["event_code"] = EVENT_CUE_END
+            events[index] = row
+        before = digest(damaged)
+        with self.assertRaises(ValueError):
+            parse_resume_path(str(damaged))
+        self.assertEqual(digest(damaged), before)
 
     async def test_first_trial_disconnect_leaves_no_eeg_then_resumes(self):
         with tempfile.TemporaryDirectory() as temp:

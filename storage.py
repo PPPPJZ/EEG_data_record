@@ -17,9 +17,18 @@ from config import (
     BANDPASS_ORDER,
     EEGStreamConfig,
     CLASS_NAMES,
+    CLASS_LEFT,
     DATA_FILENAME,
     DISPLAY_LIMIT_UV,
     EVENT_NAMES,
+    EVENT_TRIAL_START,
+    EVENT_CUE_LEFT,
+    EVENT_CUE_END,
+    EVENT_STIM_START,
+    EVENT_STIM_STOP,
+    EVENT_SWITCH_REST,
+    MODE_SWITCH_PURE_MI,
+    MODE_TACTILE_MI_V2,
     HDF5_SCHEMA_NAME,
     HDF5_SCHEMA_VERSION,
     HDF5_WRITE_BLOCK_SAMPLES,
@@ -28,7 +37,7 @@ from config import (
     SAMPLE_RATE_HZ,
     SESSION_README_FILENAME,
 )
-from experiment import SessionConfig, TrialPlan
+from experiment import SessionConfig, TrialPlan, planned_trial_events
 from haptics import HapticCommand
 
 HAPTIC_COMMAND_DTYPE = np.dtype([
@@ -638,6 +647,79 @@ class SessionWriter:
             raise RuntimeError("session file is already closed")
 
 
+def _trial_description(config: SessionConfig) -> dict[str, str]:
+    """用调度器的同一份计划生成各阶段时间表。左右手的时序相同。"""
+    timing = config.protocol
+    phases = planned_trial_events(CLASS_LEFT, 0.0, timing)
+    descriptions = {
+        EVENT_TRIAL_START: ("休息", "“休息”、剩余 trial 数、休息进度条"),
+        EVENT_STIM_START: ("同侧震动", "“静息感受震动”"),
+        EVENT_STIM_STOP: ("停振静息", "继续显示“静息感受震动”"),
+        EVENT_CUE_LEFT: ("运动想象", "左/右白色箭头"),
+        EVENT_CUE_END: ("继续想象", "黑屏，仅保留进度条"),
+        EVENT_SWITCH_REST: ("段间休息", "黑屏显示“休息”"),
+    }
+    rows = []
+    for (code, start), (_, end) in zip(phases, phases[1:]):
+        stage, screen = descriptions[code]
+        rows.append(f"| {start:g}–{end:g} s | {stage} | {screen} | 是 |")
+
+    duration = timing["motor_imagery_window_seconds"]
+    description = (
+        f"运动想象从箭头出现持续到 trial 结束，共 {duration:g} 秒，共用一条进度条。"
+        "按 `[cue_start_sample:trial_end_sample]` 取数，`cue_end_sample` 是箭头消失、黑屏开始的边界。"
+    )
+    example = 'imagery = extract_trial(session, 1, window="motor_imagery")'
+    if config.experiment_mode == MODE_SWITCH_PURE_MI:
+        description = (
+            f"三次箭头方向相同，合计想象 {duration:g} 秒。首次箭头至 trial 结束共 "
+            f"{timing['task_span_seconds']:g} 秒，包含两次段间休息，全程共用一条进度条。"
+            "整个过程只计一个 trial。\n\n"
+            "`/trials/table` 的 cue 字段仅指第一次箭头。按 trial_id 在 `/events/table` 中依次取"
+            "每次箭头出现（210 或 220）、消失（300）、段间休息或 trial 结束（310 或 400）的 sample_index。"
+            "每段想象从箭头出现开始，到该段休息或 trial 结束为止。"
+            "读取 motor_imagery、arrow_visible 或 imagery_black 时用 segment 指定第 1、2、3 段。"
+            "此模式仅采集，暂不用于 ADFCNN 和自主学习。"
+        )
+        example = 'segments = [extract_trial(session, 1, window="motor_imagery", segment=i) for i in (1, 2, 3)]'
+    elif config.experiment_mode == MODE_TACTILE_MI_V2:
+        description += (
+            "\n\n震动与停振静息共用一条独立进度条。事件 120 和 130 分别标记软件启动和停止刺激的边界，"
+            "实际写入命令及返回时间见 `/haptics/commands`。停振静息到首次箭头出现为止。"
+            "ADFCNN 从箭头出现开始取 3 秒。"
+        )
+        example += (
+            '\nstimulation = extract_trial(session, 1, window="stimulation")'
+            '\npause = extract_trial(session, 1, window="post_stimulation_rest")'
+        )
+
+    haptic = f"本次为 {config.experiment_mode}，无触觉刺激，不连接马达。"
+    if config.tactile_enabled:
+        stimulation = timing["haptic_stimulation"]
+        when = (
+            f"在箭头出现前震动 {timing['pre_cue_stimulation_seconds']:g} 秒，"
+            f"停振静息 {timing['pre_cue_pause_seconds']:g} 秒。运动想象期间不震动。"
+            if config.experiment_mode == MODE_TACTILE_MI_V2
+            else f"从箭头出现开始震动，到 trial 结束停止，计划持续 {duration:g} 秒。"
+        )
+        haptic = (
+            f"本次为 {config.experiment_mode}。左手对应 HapticL，右手对应 HapticR。仅同侧马达{when}"
+            f"高档 {config.haptic_intensity:.2f}，低档 {config.haptic_low_intensity:.2f}，"
+            f"每 {stimulation['step_seconds']:g} 秒切换一次。"
+            f"设备检查或组间休息点击震动测试，两侧以高档恒定震动 {stimulation['test_seconds']:g} 秒后停止。"
+            "组间测试期间暂缓倒计时，结束后从剩余时间继续。"
+        )
+    return {
+        "phase_rows": "\n".join(rows),
+        "window_description": description,
+        "window_example": example,
+        "haptic_protocol": haptic,
+        "event_rows": "\n".join(
+            f"| {code} | {name} |" for code, name in timing.get("event_codes", EVENT_NAMES).items()
+        ),
+    }
+
+
 def write_session_readme(
     config: SessionConfig,
     plans: list[TrialPlan],
@@ -667,25 +749,12 @@ def write_session_readme(
         channel_count=timing.get("channel_count", stream.channels),
         channel_labels=", ".join(timing.get("channel_labels", stream.channel_labels)),
         preparation_s=timing["preparation_seconds"],
-        rest_s=timing["rest_seconds"],
-        cue_end_s=timing["rest_seconds"] + timing["cue_visible_seconds"],
         trial_s=timing["trial_seconds"],
-        task_s=timing["motor_imagery_window_seconds"],
         break_instruction_s=timing["break_instruction_seconds"],
         break_countdown_s=timing["break_countdown_seconds"],
         break_chime_s=timing["break_chime_remaining_seconds"],
         experiment_mode=config.experiment_mode,
-        haptic_protocol=(
-            f"本次为 tactile_MI。箭头左侧对应 HapticL，右侧对应 HapticR。"
-            f"同侧从 cue 开始震动，到 trial 结束停止，计划持续 {timing['motor_imagery_window_seconds']:g} 秒。"
-            f"高档 {config.haptic_intensity:.2f}，低档 {config.haptic_low_intensity:.2f}，"
-            f"每 {timing['haptic_stimulation']['step_seconds']:g} 秒切换一次。"
-            f"准备、trial 休息和组间休息均不施加实验震动。"
-            f"设备检查或组间休息点击震动测试，两侧以高档恒定震动 {timing['haptic_stimulation']['test_seconds']:g} 秒后停止；"
-            f"组间测试期间暂缓倒计时，结束后从剩余时间继续。"
-            if config.tactile_enabled
-            else "本次为 pure_MI，无触觉刺激，不连接马达。"
-        ),
+        **_trial_description(config),
         subject_id=config.subject_id,
         experiment_date=config.experiment_date,
         description=config.description or "未填写",

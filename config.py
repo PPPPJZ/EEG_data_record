@@ -53,6 +53,14 @@ CUE_SECONDS: Final = 1.5
 IMAGERY_BLACK_SECONDS: Final = 4.0
 TASK_SECONDS: Final = CUE_SECONDS + IMAGERY_BLACK_SECONDS
 TRIAL_SECONDS: Final = REST_SECONDS + TASK_SECONDS
+# 触觉 v2 在首次箭头前增加一段刺激和一段停振静息。
+PRE_CUE_STIMULATION_SECONDS: Final = 3.0
+PRE_CUE_PAUSE_SECONDS: Final = 1.0
+SWITCH_REST_SECONDS: Final = 3.0
+SWITCH_REPETITIONS: Final = 3
+SWITCH_CUE_SECONDS: Final = 1.0
+SWITCH_IMAGERY_BLACK_SECONDS: Final = 1.0
+SWITCH_INTER_REST_SECONDS: Final = 1.0
 # self_learning：先自主选侧，再进行固定时长的运动想象与光标反馈。
 SELF_LEARNING_REST_SECONDS: Final = 3.0
 SELF_LEARNING_TASK_SECONDS: Final = 10.0
@@ -75,7 +83,12 @@ CLASS_NAMES: Final = {
 # 实验模式与触觉刺激；每 0.25 s 切换一次，完整高低周期为 0.5 s
 MODE_PURE_MI: Final = "pure_MI"
 MODE_TACTILE_MI: Final = "tactile_MI"
+MODE_TACTILE_MI_V2: Final = "tactile_MI_v2"
+MODE_SWITCH_PURE_MI: Final = "switch_pure_MI"
 MODE_SELF_LEARNING: Final = "self_learning"
+EXPERIMENT_MODES: Final = (
+    MODE_PURE_MI, MODE_TACTILE_MI, MODE_TACTILE_MI_V2, MODE_SWITCH_PURE_MI, MODE_SELF_LEARNING,
+)
 HAPTIC_DEVICE_NAMES: Final = {CLASS_LEFT: "HapticL", CLASS_RIGHT: "HapticR"}
 HAPTIC_LEVEL_UUID: Final = "a2300001-4d18-4d1c-86b6-6c4b5d0134a1"
 DEFAULT_HAPTIC_INTENSITY: Final = 0.8
@@ -87,9 +100,12 @@ HAPTIC_CONNECT_TIMEOUT_SECONDS: Final = 15.0
 
 EVENT_RECORDING_START: Final = 100
 EVENT_TRIAL_START: Final = 110
+EVENT_STIM_START: Final = 120
+EVENT_STIM_STOP: Final = 130
 EVENT_CUE_LEFT: Final = 210
 EVENT_CUE_RIGHT: Final = 220
 EVENT_CUE_END: Final = 300
+EVENT_SWITCH_REST: Final = 310
 EVENT_SELF_LEARNING_START: Final = 230
 EVENT_TRIAL_END: Final = 400
 EVENT_BREAK_INSTRUCTION_START: Final = 500
@@ -105,9 +121,12 @@ EVENT_RECORDING_ABORTED: Final = 990
 EVENT_NAMES: Final = {
     EVENT_RECORDING_START: "recording_start",
     EVENT_TRIAL_START: "trial_start_rest",
+    EVENT_STIM_START: "pre_cue_stimulation_start",
+    EVENT_STIM_STOP: "pre_cue_stimulation_stop_rest_start",
     EVENT_CUE_LEFT: "cue_left",
     EVENT_CUE_RIGHT: "cue_right",
     EVENT_CUE_END: "cue_end_imagery_black_start",
+    EVENT_SWITCH_REST: "inter_imagery_rest_start",
     EVENT_SELF_LEARNING_START: "self_learning_control_start",
     EVENT_TRIAL_END: "trial_end",
     EVENT_BREAK_INSTRUCTION_START: "break_instruction_start",

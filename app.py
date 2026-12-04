@@ -42,6 +42,9 @@ from config import (
     EVENT_CUE_END,
     EVENT_CUE_LEFT,
     EVENT_CUE_RIGHT,
+    EVENT_STIM_START,
+    EVENT_STIM_STOP,
+    EVENT_SWITCH_REST,
     EVENT_RECORDING_ABORTED,
     EVENT_RECORDING_COMPLETE,
     EVENT_RECORDING_START,
@@ -52,6 +55,9 @@ from config import (
     TRIAL_SECONDS,
     DEFAULT_HAPTIC_INTENSITY,
     MODE_PURE_MI,
+    MODE_TACTILE_MI,
+    MODE_TACTILE_MI_V2,
+    EXPERIMENT_MODES,
     DEFAULT_LEARNING_TRIALS,
     SELF_LEARNING_TRIAL_SECONDS,
     EVENT_SELF_LEARNING_START,
@@ -65,6 +71,7 @@ from experiment import (
     build_trial_plans,
     build_trial_sequence,
     create_session_config,
+    planned_trial_events,
     protocol_dict,
 )
 from storage import (
@@ -77,13 +84,18 @@ from restart import ResumeInfo, parse_resume_path
 
 ROOT = Path(__file__).resolve().parent
 STATIC_DIR = ROOT / "static"
-TRIAL_STAGES = {"preparing", "rest", "cue", "imagery", "self_learning"}
+TRIAL_STAGES = {"preparing", "rest", "sensation", "cue", "imagery", "switch_rest", "self_learning"}
+TRIAL_SECONDS_BY_MODE = {
+    mode: protocol_dict(experiment_mode=mode)["trial_seconds"] for mode in EXPERIMENT_MODES
+}
 BREAK_STAGES = {"break_instruction", "break_monitor"}
 ACTIVE_STAGES = TRIAL_STAGES | BREAK_STAGES
 
 
 class SessionForm(BaseModel):
-    experiment_mode: Literal["pure_MI", "tactile_MI", "self_learning"] = MODE_PURE_MI
+    experiment_mode: Literal[
+        "pure_MI", "tactile_MI", "tactile_MI_v2", "switch_pure_MI", "self_learning"
+    ] = MODE_PURE_MI
     learning_trials: int = Field(default=DEFAULT_LEARNING_TRIALS, ge=1, le=10_000)
     teacher_model_path: str = ""
     haptic_intensity: float = Field(
@@ -150,6 +162,7 @@ class ApplicationService:
         self.sample_queue: asyncio.Queue[np.ndarray] = asyncio.Queue(maxsize=256)
         self._background_tasks: list[asyncio.Task] = []
         self._broadcast_lock = asyncio.Lock()
+        self._phase_changed = asyncio.Event()
         self._session_lock = asyncio.Lock()
 
         self.writer: SessionWriter | None = None
@@ -356,7 +369,7 @@ class ApplicationService:
             if self.stage not in {"device_check", "break_monitor"}:
                 raise ValueError("只能在设备检查或组间休息时测试震动")
             if self.haptics is None or self.config is None:
-                raise ValueError("震动测试仅适用于 tactile_MI")
+                raise ValueError("震动测试仅适用于 tactile_MI 和 tactile_MI_v2")
             if self._abort_scheduled:
                 raise ValueError("实验正在停止")
             self.haptics.start_test(self.config.haptic_intensity)
@@ -640,6 +653,8 @@ class ApplicationService:
         self.stage = stage
         self._phase_started_wall = asyncio.get_running_loop().time()
         self._phase_duration_protocol_s = duration_protocol_s
+        # 立即唤醒网页推送。慢客户端不能阻塞下一次刺激或事件记录。
+        self._phase_changed.set()
 
     async def _sleep_until(self, deadline_wall: float) -> None:
         while True:
@@ -814,6 +829,87 @@ class ApplicationService:
             - next_plan.planned_rest_start_s * self.time_scale
         )
 
+    async def _run_trial(self, plan: TrialPlan) -> None:
+        """所有阶段使用同一绝对采集时钟，避免震动写入和多次切换累积延迟。"""
+        if self._schedule_origin_wall is None or self.config is None or self.writer is None:
+            raise RuntimeError("实验时钟或记录文件尚未就绪")
+        origin = self._schedule_origin_wall
+        timing = self.timing
+        mode = self.config.experiment_mode
+        events = planned_trial_events(plan.class_id, plan.planned_rest_start_s, timing)
+        first_cue = True
+        for code, planned in events:
+            deadline = origin + planned * self.time_scale
+            await self._sleep_until(deadline)
+            boundary = None
+            if code == EVENT_TRIAL_START:
+                if self.feedback:
+                    self.feedback.disable()
+                self._set_phase("rest", timing["rest_seconds"])
+                boundary = "rest_start"
+            elif code == EVENT_STIM_START:
+                duration = timing["pre_cue_stimulation_seconds"]
+                self._set_phase("sensation", duration + timing["pre_cue_pause_seconds"])
+                self.haptics.start_trial(
+                    plan.class_id, self.config.haptic_intensity, trial_id=plan.trial_id,
+                    beginning=deadline, deadline=deadline + duration * self.time_scale,
+                )
+            elif code == EVENT_STIM_STOP:
+                # 马达任务在同一截止时刻自动写零。继续显示原提示，4 秒进度不重置。
+                # 此事件标记软件时序，实际写入及应答时间另存于 haptics/commands。
+                pass
+            elif code in (EVENT_CUE_LEFT, EVENT_CUE_RIGHT):
+                if mode == MODE_TACTILE_MI_V2 and (
+                    not self._haptics_ready() or self.haptics.busy or self.haptics.last_fault
+                ):
+                    self._rollback_on_abort = True
+                    raise RuntimeError("箭头出现前未确认马达停振，已中止本次 trial")
+                if first_cue:
+                    self._task_started_wall = deadline
+                    boundary = "cue_start"
+                self._set_phase("cue", timing["cue_visible_seconds"])
+                if mode == MODE_TACTILE_MI:
+                    self.haptics.start_trial(
+                        plan.class_id, self.config.haptic_intensity, trial_id=plan.trial_id,
+                        beginning=asyncio.get_running_loop().time(),
+                        deadline=origin + plan.planned_trial_end_s * self.time_scale,
+                    )
+            elif code == EVENT_CUE_END:
+                self._set_phase("imagery", timing["imagery_black_seconds"])
+                if first_cue:
+                    boundary = "cue_end"
+                    first_cue = False
+            elif code == EVENT_SWITCH_REST:
+                self._set_phase("switch_rest", timing["inter_imagery_rest_seconds"])
+            elif code == EVENT_SELF_LEARNING_START:
+                self._task_started_wall = deadline
+                self._set_phase("self_learning", timing["motor_imagery_window_seconds"])
+                boundary = "cue_start"
+            elif code == EVENT_TRIAL_END:
+                if self.feedback:
+                    self.feedback.disable()
+                boundary = "trial_end"
+            else:
+                raise RuntimeError(f"未知 trial 事件 {code}")
+
+            actual = self._record_event(
+                event_code=code, trial_id=plan.trial_id, class_id=plan.class_id,
+                planned_time_s=planned, boundary=boundary,
+            )
+            if code == EVENT_TRIAL_START:
+                self._recording_active = True
+            elif code == EVENT_SELF_LEARNING_START:
+                # 自主学习无箭头，保留原索引约定。
+                self.writer.mark_trial_boundary(
+                    trial_id=plan.trial_id, boundary="cue_end",
+                    actual_time_s=actual, sample_index=self.writer.sample_count,
+                )
+                self.feedback.begin(trial_id=plan.trial_id, context="trial")
+            elif code == EVENT_TRIAL_END:
+                self._recording_active = False
+                if mode == MODE_TACTILE_MI:
+                    await self.haptics.stop_stimulation()
+
     async def _run_experiment(self) -> None:
         try:
             loop = asyncio.get_running_loop()
@@ -862,114 +958,7 @@ class ApplicationService:
                     )
 
                 self._trial_index = index
-                if self._schedule_origin_wall is None:
-                    raise RuntimeError("experiment schedule clock is unavailable")
-                trial_start_deadline = (
-                    self._schedule_origin_wall
-                    + plan.planned_rest_start_s * self.time_scale
-                )
-                await self._sleep_until(trial_start_deadline)
-                if self.feedback:
-                    self.feedback.disable()
-                self._set_phase(
-                    "rest", plan.planned_cue_start_s - plan.planned_rest_start_s
-                )
-                self._record_event(
-                    event_code=EVENT_TRIAL_START,
-                    trial_id=plan.trial_id,
-                    class_id=plan.class_id,
-                    planned_time_s=plan.planned_rest_start_s,
-                    boundary="rest_start",
-                )
-                self._recording_active = True
-
-                cue_deadline = (
-                    self._schedule_origin_wall
-                    + plan.planned_cue_start_s * self.time_scale
-                )
-                await self._sleep_until(cue_deadline)
-                if self.config.self_learning_enabled:
-                    self._task_started_wall = loop.time()
-                    self._set_phase("self_learning", self.timing["motor_imagery_window_seconds"])
-                    self._record_event(
-                        event_code=EVENT_SELF_LEARNING_START, trial_id=plan.trial_id,
-                        class_id=CLASS_NONE, planned_time_s=plan.planned_cue_start_s,
-                        boundary="cue_start",
-                    )
-                    # 无 cue，兼容原 trial 索引：cue_end 与控制开始同一采样点。
-                    self.writer.mark_trial_boundary(
-                        trial_id=plan.trial_id, boundary="cue_end",
-                        actual_time_s=self._active_elapsed(), sample_index=self.writer.sample_count,
-                    )
-                    self.feedback.begin(trial_id=plan.trial_id, context="trial")
-                    await self._sleep_until(
-                        self._schedule_origin_wall + plan.planned_trial_end_s * self.time_scale
-                    )
-                    self.feedback.disable()
-                    self._record_event(
-                        event_code=EVENT_TRIAL_END, trial_id=plan.trial_id,
-                        class_id=CLASS_NONE, planned_time_s=plan.planned_trial_end_s,
-                        boundary="trial_end",
-                    )
-                    self._recording_active = False
-                    continue
-                self._set_phase("cue", plan.planned_cue_end_s - plan.planned_cue_start_s)
-                self._task_started_wall = loop.time()
-                trial_end_deadline = (
-                    self._schedule_origin_wall
-                    + plan.planned_trial_end_s * self.time_scale
-                )
-                if self.haptics is not None:
-                    self.haptics.start_trial(
-                        plan.class_id,
-                        self.config.haptic_intensity,
-                        trial_id=plan.trial_id,
-                        beginning=self._task_started_wall,
-                        deadline=trial_end_deadline,
-                    )
-                self._record_event(
-                    event_code=(
-                        EVENT_CUE_LEFT
-                        if plan.class_id == 0
-                        else EVENT_CUE_RIGHT
-                    ),
-                    trial_id=plan.trial_id,
-                    class_id=plan.class_id,
-                    planned_time_s=plan.planned_cue_start_s,
-                    boundary="cue_start",
-                )
-                if self.haptics is not None:
-                    await self.broadcast({"type": "state", **self.state_payload()})
-
-                cue_end_deadline = (
-                    self._schedule_origin_wall
-                    + plan.planned_cue_end_s * self.time_scale
-                )
-                await self._sleep_until(cue_end_deadline)
-                self._set_phase("imagery", plan.planned_trial_end_s - plan.planned_cue_end_s)
-                self._record_event(
-                    event_code=EVENT_CUE_END,
-                    trial_id=plan.trial_id,
-                    class_id=plan.class_id,
-                    planned_time_s=plan.planned_cue_end_s,
-                    boundary="cue_end",
-                )
-
-                trial_end_deadline = (
-                    self._schedule_origin_wall
-                    + plan.planned_trial_end_s * self.time_scale
-                )
-                await self._sleep_until(trial_end_deadline)
-                self._record_event(
-                    event_code=EVENT_TRIAL_END,
-                    trial_id=plan.trial_id,
-                    class_id=plan.class_id,
-                    planned_time_s=plan.planned_trial_end_s,
-                    boundary="trial_end",
-                )
-                self._recording_active = False
-                if self.haptics is not None:
-                    await self.haptics.stop_stimulation()
+                await self._run_trial(plan)
 
             async with self._session_lock:
                 if self.writer is None or self._abort_scheduled:
@@ -1134,7 +1123,8 @@ class ApplicationService:
         elapsed_protocol = (
             asyncio.get_running_loop().time() - self._task_started_wall
         ) / self.time_scale
-        duration = self.timing["motor_imagery_window_seconds"]
+        timing = self.timing
+        duration = timing.get("task_span_seconds", timing["motor_imagery_window_seconds"])
         return min(1.0, max(0.0, elapsed_protocol / duration))
 
     def state_payload(self) -> dict:
@@ -1172,6 +1162,7 @@ class ApplicationService:
             "last_message": self.last_message,
             "demo": self.demo,
             "protocol_timing": {
+                "trial_seconds_by_mode": TRIAL_SECONDS_BY_MODE,
                 "standard_trial_seconds": TRIAL_SECONDS,
                 "self_learning_trial_seconds": SELF_LEARNING_TRIAL_SECONDS,
                 "interblock_break_seconds": (
@@ -1258,9 +1249,9 @@ class ApplicationService:
             payload["preparation_remaining"] = max(
                 0, math.ceil(self.timing["preparation_seconds"] - elapsed)
             )
-        elif self.stage == "rest":
+        elif self.stage in {"rest", "sensation"}:
             payload["progress"] = self._phase_progress()
-        elif self.stage in {"cue", "imagery", "self_learning"}:
+        elif self.stage in {"cue", "imagery", "switch_rest", "self_learning"}:
             payload["progress"] = self._task_progress()
         return payload
 
@@ -1306,8 +1297,11 @@ class ApplicationService:
     async def _state_broadcast_loop(self) -> None:
         interval = 1.0 / STATE_BROADCAST_HZ
         while True:
+            self._phase_changed.clear()
             await self.broadcast({"type": "state", **self.state_payload()})
-            await asyncio.sleep(interval)
+            with suppress(TimeoutError):
+                async with asyncio.timeout(interval):
+                    await self._phase_changed.wait()
 
 
 def create_app(

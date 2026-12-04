@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>运动想象 EEG 数据采集</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261016">
+  <link rel="stylesheet" href="/static/styles.css?v=20261204">
 </head>
 <body>
   <main id="app">
@@ -17,19 +17,29 @@
         <p id="acquisitionInfo" class="header-note">厂家 EEG · 等待服务连接</p>
       </header>
       <div class="mode-selection">
-        <button id="pureModeButton" class="mode-card" type="button">
+        <button id="pureModeButton" class="mode-card" type="button" data-mode="pure_MI">
           <strong>pure_MI</strong>
-          <span>纯运动想象</span>
+          <span>纯运动想象<span class="mode-duration"></span></span>
           <p>按照左右箭头进行运动想象。</p>
         </button>
-        <button id="tactileModeButton" class="mode-card" type="button">
+        <button id="tactileModeButton" class="mode-card" type="button" data-mode="tactile_MI">
           <strong>tactile_MI</strong>
-          <span>触觉辅助运动想象</span>
+          <span>想象时震动<span class="mode-duration"></span></span>
           <p>运动想象期间，同侧手腕接受高低交替震动。</p>
         </button>
-        <button id="selfLearningModeButton" class="mode-card" type="button">
+        <button id="switchPureModeButton" class="mode-card" type="button" data-mode="switch_pure_MI">
+          <strong>switch_pure_MI</strong>
+          <span>间歇运动想象<span class="mode-duration"></span></span>
+          <p>同方向想象 3 次，每次 2 秒，中间休息 1 秒。仅用于采集。</p>
+        </button>
+        <button id="tactileV2ModeButton" class="mode-card" type="button" data-mode="tactile_MI_v2">
+          <strong>tactile_MI_v2</strong>
+          <span>想象前震动<span class="mode-duration"></span></span>
+          <p>同侧手腕震动 3 秒，停止 1 秒后显示箭头。想象期间无震动。</p>
+        </button>
+        <button id="selfLearningModeButton" class="mode-card" type="button" data-mode="self_learning">
           <strong>self_learning</strong>
-          <span>自主运动想象学习</span>
+          <span>自主运动想象学习<span class="mode-duration"></span></span>
           <p>自主决定想象方向，通过 Teacher 的蓝色小球获得实时反馈。</p>
         </button>
         <button id="restartModeButton" class="mode-card" type="button">
@@ -83,6 +93,8 @@
       <form id="sessionForm" class="session-form">
         <div class="form-introduction">
           <h2>新建采集实验 · <span id="selectedMode">pure_MI</span></h2>
+          <p id="switchInstructions" hidden>每个 trial 包含 3 次同方向想象。左右手数量和组间休息均按完整 trial 计算。此模式仅用于数据采集。</p>
+          <p id="sensationInstructions" hidden>休息后，同侧手腕震动 3 秒，再静息 1 秒。看到箭头后开始想象，想象期间无震动。</p>
           <p>确认后启动脑电设备连接。实验数据文件夹必须为空，已有文件不会被覆盖。</p>
         </div>
 
@@ -151,7 +163,7 @@
 
         <div id="formError" class="inline-message error-message" hidden></div>
         <div class="form-actions">
-          <span id="trialSummary">共 100 个 trial，预计记录 13 分 20 秒</span>
+          <span id="trialSummary">正在读取实验时序…</span>
           <button id="confirmButton" class="primary-button" type="submit">
             确认并连接设备
           </button>
@@ -260,7 +272,7 @@
       </div>
 
       <div id="restContent" class="experiment-center rest-content" hidden>
-        <h1>休息</h1>
+        <h1 id="restTitle">休息</h1>
         <p id="selfLearningRestPrompt" hidden>请先决定接下来要想象哪一侧的手部运动。</p>
         <p id="remainingTrials">剩余 -- 个 trial</p>
       </div>
@@ -326,6 +338,6 @@
   </main>
 
   <noscript>该采集页面需要启用 JavaScript。</noscript>
-  <script src="/static/app.js?v=20261016"></script>
+  <script src="/static/app.js?v=20261204"></script>
 </body>
 </html>

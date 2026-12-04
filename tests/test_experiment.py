@@ -10,6 +10,8 @@ from experiment import (
     build_trial_plans,
     build_trial_sequence,
     create_session_config,
+    planned_trial_events,
+    protocol_dict,
 )
 
 
@@ -57,6 +59,28 @@ class SequenceTest(unittest.TestCase):
         )
 
         self.assertEqual([plan.block_id for plan in plans], [1, 1, 2, 2, 3])
+
+    def test_new_modes_keep_one_trial_and_index_the_first_arrow(self):
+        cases = (
+            ("tactile_MI_v2", 12, 6.5, 8, 5.5,
+             [(110, 0), (120, 2.5), (130, 5.5), (220, 6.5), (300, 8), (400, 12)]),
+            ("switch_pure_MI", 11, 3, 4, 6,
+             [(110, 0), (220, 3), (300, 4), (310, 5), (220, 6),
+              (300, 7), (310, 8), (220, 9), (300, 10), (400, 11)]),
+        )
+        for mode, duration, cue, end, imagery, events in cases:
+            with self.subTest(mode=mode):
+                timing = protocol_dict(experiment_mode=mode)
+                self.assertEqual(timing["motor_imagery_window_seconds"], imagery)
+                self.assertEqual(timing["task_span_seconds"], duration - cue)
+                plans = build_trial_plans([0, 1], 1, experiment_mode=mode)
+                self.assertEqual(len(plans), 2)
+                self.assertEqual(plans[1].block_id, 2)
+                self.assertEqual(plans[1].planned_cue_start_s, duration + cue)
+                self.assertEqual(plans[1].planned_cue_end_s, duration + end)
+                self.assertEqual(plans[1].planned_trial_end_s, 2 * duration)
+                self.assertEqual(planned_trial_events(1, duration, timing),
+                                 [(code, duration + t) for code, t in events])
 
     def test_scheduled_break_count_excludes_final_block(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

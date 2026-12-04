@@ -34,13 +34,11 @@
 
 | trial 内时间 | 阶段 | 屏幕内容 | 是否记录 |
 |---:|---|---|---|
-| 0–{rest_s:g} s | 休息 | “休息”、剩余 trial 数、休息进度条 | 是 |
-| {rest_s:g}–{cue_end_s:g} s | cue | 左/右白色箭头、运动想象进度条 | 是 |
-| {cue_end_s:g}–{trial_s:g} s | 运动想象 | 黑屏，仅保留运动想象进度条 | 是 |
+{phase_rows}
 
-运动想象窗口定义为 `[cue_start_sample:trial_end_sample]`，总长 {task_s:g} 秒。
-箭头显示窗口为 `[cue_start_sample:cue_end_sample]`，后续纯黑运动想象窗口为
-`[cue_end_sample:trial_end_sample]`。所有采样切片均为 Python 风格左闭右开区间。
+{window_description}
+
+所有采样切片均为 Python 风格左闭右开区间。请按事件的实际采样索引取数，避免用标称时长反推边界。
 
 每完成 {break_every_trials} 个 trial 且后面仍有 trial 时，进入一次组间休息：
 
@@ -73,8 +71,8 @@
 | `/protocol/json` | 时序、采样率、通道、滤波和事件编码 |
 | `/eeg/raw_uv` | `[samples, {channel_count}]` 原始 EEG，float32 |
 | `/events/table` | 实际发生的事件、计划时间、实际时间及采样点 |
-| `/trials/table` | 完整随机序列、`block_id` 及每个 trial 的直接切片边界 |
-| `/haptics/commands` | 震动命令、返回时间和样本索引；pure_MI 中为空 |
+| `/trials/table` | 完整随机序列、`block_id`、每个 trial 的起止及首次箭头边界 |
+| `/haptics/commands` | 震动命令、返回时间和样本索引。无触觉刺激的模式中为空 |
 | `/quality` | 样本覆盖率、时间偏差、异常包和终止信息 |
 
 新文件不创建 `/eeg/filtered_uv`。若续采历史模拟文件，其已有滤波前缀可保留，
@@ -92,28 +90,12 @@
 
 | `event_code` | 事件 |
 |---:|---|
-| 100 | recording_start |
-| 110 | trial_start_rest |
-| 210 | cue_left |
-| 220 | cue_right |
-| 300 | cue_end_imagery_black_start |
-| 400 | trial_end |
-| 500 | break_instruction_start |
-| 510 | break_monitor_start |
-| 520 | break_paused |
-| 530 | break_countdown_restarted |
-| 540 | break_chime |
-| 550 | break_end |
-| 560 | break_device_disconnected |
-| 570 | break_signal_restored |
-| 900 | recording_complete |
-| 990 | recording_aborted |
+{event_rows}
 
 `events/table` 的 `planned_time_s` 是不包含组间休息的协议采集时间；
 `actual_time_s` 是服务器累计的有效采集时间，也不包含组间休息；
 `wall_time_s` 是包含组间休息和人工暂停的真实经过时间。`sample_index` 是
-事件发生时已写入的采样点位置。休息相关事件共享同一采样边界，能够证明该
-期间没有 EEG 被写入。
+事件发生时已写入的采样点位置。组间休息事件共享同一采样边界。trial 内的休息全程记录 EEG。
 
 `/haptics/commands` 的 `motor_id` 为 0（HapticL）或 1（HapticR），
 `percentage` 是实际发送的 0–100 整数。`context` 区分 `trial`、`test`、
@@ -127,13 +109,6 @@
 不等同于马达物理起振。设备检查阶段的测试不写入实验文件；组间测试会记录
 命令，但该阶段依然不保存 EEG。HDF5 `/metadata/json` 的 `runtime` 标识
 模拟模式和时间缩放，模拟命令不代表真实硬件刺激。
-
-分析时应直接使用 `/trials/table` 中的 `cue_start_sample`，无需根据时间反推：
-
-```python
-cue_index = int(trial["cue_start_sample"])
-segment = raw_uv[cue_index:cue_index + int(t_seconds * 250)]
-```
 
 ## 质量汇总
 
@@ -159,7 +134,7 @@ python load_session.py /absolute/path/to/motor_imagery.h5
 Python 中可以直接读取：
 
 ```python
-from load_session import load_session
+from load_session import extract_trial, load_session
 
 session = load_session("/absolute/path/to/motor_imagery.h5")
 raw_uv = session["raw_uv"]
@@ -167,4 +142,8 @@ events = session["events"]
 trials = session["trials"]
 metadata = session["metadata"]
 haptic_commands = session["haptic_commands"]
+
+# 以下示例假设第一个 trial 已完成。
+whole_trial = extract_trial(session, 1)
+{window_example}
 ```

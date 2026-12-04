@@ -42,7 +42,7 @@ class HapticCommand:
 
 
 class HapticController:
-    """仅 tactile_MI 创建；两侧持久连接，任意时刻只有一个刺激任务。"""
+    """两个触觉模式共用。两侧持久连接，任意时刻只有一个刺激任务。"""
 
     def __init__(
         self,

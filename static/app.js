@@ -10,6 +10,8 @@ const DISPLAY_LIMIT = 50;
 const ACTIVE_STAGES = new Set([
   "preparing",
   "rest",
+  "sensation",
+  "switch_rest",
   "cue",
   "imagery",
   "self_learning",
@@ -61,6 +63,7 @@ const breakCountdown = document.getElementById("breakCountdown");
 const preparationContent = document.getElementById("preparationContent");
 const preparationCountdown = document.getElementById("preparationCountdown");
 const restContent = document.getElementById("restContent");
+const restTitle = document.getElementById("restTitle");
 const remainingTrials = document.getElementById("remainingTrials");
 const cueContent = document.getElementById("cueContent");
 const directionArrow = document.getElementById("directionArrow");
@@ -87,6 +90,7 @@ let hapticRequestError = "";
 let modelRequestError = "";
 let feedbackReceivedAt = 0;
 let protocolTiming = null;
+let previousProgress = 0;
 
 function localDateString() {
   const now = new Date();
@@ -125,20 +129,17 @@ function updateHapticIntensity() {
 function chooseMode(mode) {
   restartSelected = false;
   selectedMode = mode;
-  document.getElementById("selectedMode").textContent = mode;
-  document.getElementById("hapticIntensityField").hidden = mode !== "tactile_MI";
+  formError.hidden = true;
   updateModeFields();
   updateTrialSummary();
   updateHapticIntensity();
   showOnly(informationView);
 }
 
-document.getElementById("pureModeButton")
-  .addEventListener("click", () => chooseMode("pure_MI"));
-document.getElementById("tactileModeButton")
-  .addEventListener("click", () => chooseMode("tactile_MI"));
-document.getElementById("selfLearningModeButton")
-  .addEventListener("click", () => chooseMode("self_learning"));
+const modeButtons = document.querySelectorAll(".mode-card[data-mode]");
+for (const button of modeButtons) {
+  button.addEventListener("click", () => chooseMode(button.dataset.mode));
+}
 document.getElementById("restartModeButton").addEventListener("click", () => {
   restartSelected = true;
   selectedMode = null;
@@ -176,11 +177,11 @@ document.getElementById("restartForm").addEventListener("submit", async (event) 
       `共 ${info.total_trials} 个 trial · 已完成 ${info.completed_trials} 个 · 剩余 ${info.remaining_trials} 个`,
       `从第 ${info.next_trial_id} 个 trial（第 ${info.next_block_id} 组）继续`,
       `每 ${info.break_every_trials} 个休息一次；${info.trials_before_break === 0 ? "先完成组间休息" : `先完成 ${info.trials_before_break} 个 trial`}${info.remaining_breaks > 0 && info.trials_before_break > 0 ? "后休息" : ""}`,
-      `每 trial ${info.trial_seconds} 秒（休息 ${info.rest_seconds} 秒 + 任务 ${info.task_seconds} 秒）；剩余最短约 ${Math.ceil(info.remaining_seconds / 60)} 分钟`,
+      `每 trial ${info.trial_seconds} 秒（${info.timing_summary}），剩余最短约 ${Math.ceil(info.remaining_seconds / 60)} 分钟`,
     ];
     if (info.experiment_mode === "self_learning") lines.push(`Teacher：${info.teacher_model_path}`);
     else lines.push(`左手剩余 ${info.remaining_left} / ${info.left_trials}；右手剩余 ${info.remaining_right} / ${info.right_trials}`);
-    if (info.experiment_mode === "tactile_MI") lines.push(`震动强度：${info.haptic_intensity}`);
+    if (usesHaptics(info.experiment_mode)) lines.push(`震动强度：${info.haptic_intensity}`);
     if (info.description) lines.push(`实验描述：${info.description}`);
     lines.push(`追加到：${info.path}`);
     for (const text of lines) {
@@ -214,8 +215,17 @@ continueRestartButton.addEventListener("click", async () => {
   }
 });
 
+function usesHaptics(mode) {
+  return mode === "tactile_MI" || mode === "tactile_MI_v2";
+}
+
 function updateModeFields() {
   const learning = selectedMode === "self_learning";
+  document.getElementById("selectedMode").textContent = selectedMode;
+  document.getElementById("switchInstructions").hidden = selectedMode !== "switch_pure_MI";
+  document.getElementById("sensationInstructions").hidden = selectedMode !== "tactile_MI_v2";
+  document.getElementById("hapticIntensityField").hidden = !usesHaptics(selectedMode);
+  hapticIntensity.disabled = !usesHaptics(selectedMode);
   for (const name of ["leftTrials", "rightTrials"]) {
     document.getElementById(`${name}Field`).hidden = learning;
     document.getElementById(name).disabled = learning;
@@ -236,7 +246,8 @@ document.getElementById("changeModeButton").addEventListener("click", () => {
 hapticIntensity.addEventListener("input", updateHapticIntensity);
 
 function updateTrialSummary() {
-  if (!protocolTiming) {
+  const trialSeconds = protocolTiming?.trial_seconds_by_mode?.[selectedMode];
+  if (!Number.isFinite(trialSeconds)) {
     document.getElementById("trialSummary").textContent =
       "正在读取实验时序…";
     return;
@@ -259,16 +270,13 @@ function updateTrialSummary() {
   const breakCount = total > 0
     ? Math.floor((total - 1) / validBreakEvery)
     : 0;
-  const trialSeconds = learning
-    ? protocolTiming.self_learning_trial_seconds
-    : protocolTiming.standard_trial_seconds;
   const totalSeconds =
     total * trialSeconds + breakCount * protocolTiming.interblock_break_seconds;
   const estimatedSeconds = Math.ceil(totalSeconds);
   const minutes = Math.floor(estimatedSeconds / 60);
   const seconds = estimatedSeconds % 60;
   document.getElementById("trialSummary").textContent =
-    `共 ${total} 个 trial，组间休息 ${breakCount} 次，最短约 ${minutes} 分 ${String(seconds).padStart(2, "0")} 秒`;
+    `共 ${total} 个 trial，每个 ${trialSeconds} 秒，组间休息 ${breakCount} 次，最短约 ${minutes} 分 ${String(seconds).padStart(2, "0")} 秒`;
 }
 
 document.getElementById("leftTrials").addEventListener("input", updateTrialSummary);
@@ -333,26 +341,25 @@ sessionForm.addEventListener("submit", async (event) => {
 
   const payload = {
     experiment_mode: selectedMode,
-    haptic_intensity: Number(hapticIntensity.value),
     subject_id: document.getElementById("subjectId").value,
     experiment_date: document.getElementById("experimentDate").value,
     description: document.getElementById("description").value,
-    left_trials: Number.parseInt(
-      document.getElementById("leftTrials").value,
-      10,
-    ),
-    right_trials: Number.parseInt(
-      document.getElementById("rightTrials").value,
-      10,
-    ),
     break_every_trials: Number.parseInt(
       document.getElementById("breakEveryTrials").value,
       10,
     ),
     output_dir: document.getElementById("outputDir").value,
-    learning_trials: Number(document.getElementById("learningTrials").value),
-    teacher_model_path: document.getElementById("teacherModelPath").value,
   };
+  if (selectedMode === "self_learning") {
+    payload.learning_trials = Number(document.getElementById("learningTrials").value);
+    payload.teacher_model_path = document.getElementById("teacherModelPath").value;
+  } else {
+    payload.left_trials = Number(document.getElementById("leftTrials").value);
+    payload.right_trials = Number(document.getElementById("rightTrials").value);
+  }
+  if (usesHaptics(selectedMode)) {
+    payload.haptic_intensity = Number(hapticIntensity.value);
+  }
 
   try {
     await apiRequest("/api/session/configure", {
@@ -486,15 +493,13 @@ function updateState(state) {
   }
   feedbackReceivedAt = performance.now();
   if (state.protocol_timing) {
-    const timingChanged = !protocolTiming ||
-      protocolTiming.standard_trial_seconds !==
-        state.protocol_timing.standard_trial_seconds ||
-      protocolTiming.self_learning_trial_seconds !==
-        state.protocol_timing.self_learning_trial_seconds ||
-      protocolTiming.interblock_break_seconds !==
-        state.protocol_timing.interblock_break_seconds;
+    const timingChanged = JSON.stringify(protocolTiming) !== JSON.stringify(state.protocol_timing);
     protocolTiming = state.protocol_timing;
     if (timingChanged) {
+      for (const button of modeButtons) {
+        const seconds = protocolTiming.trial_seconds_by_mode[button.dataset.mode];
+        button.querySelector(".mode-duration").textContent = ` · ${seconds} 秒 / trial`;
+      }
       updateTrialSummary();
     }
   }
@@ -502,12 +507,13 @@ function updateState(state) {
   deviceStatusText.textContent = state.device_status;
   packetStatus.textContent = `Malformed packets: ${state.malformed_packets}`;
   if (state.experiment_mode) {
-    selectedMode = state.experiment_mode;
-    document.getElementById("selectedMode").textContent = selectedMode;
-    document.getElementById("hapticIntensityField").hidden = selectedMode !== "tactile_MI";
+    if (selectedMode !== state.experiment_mode) {
+      selectedMode = state.experiment_mode;
+      updateModeFields();
+      updateTrialSummary();
+    }
     hapticIntensity.value = String(state.haptic_intensity);
     updateHapticIntensity();
-    updateModeFields();
   }
   hapticPanel.hidden = !state.haptics;
   const feedback = state.feedback;
@@ -635,7 +641,9 @@ function updateState(state) {
 function renderExperiment(state) {
   breakInstructionContent.querySelector("h1").textContent = `请闭眼休息 ${state.break_countdown_seconds} s`;
   preparationContent.hidden = state.stage !== "preparing";
-  restContent.hidden = state.stage !== "rest";
+  restContent.hidden = !["rest", "switch_rest", "sensation"].includes(state.stage);
+  restTitle.textContent = state.stage === "sensation" ? "静息感受震动" : "休息";
+  remainingTrials.hidden = state.stage !== "rest";
   cueContent.hidden = state.stage !== "cue";
   breakInstructionContent.hidden = state.stage !== "break_instruction";
   document.getElementById("selfLearningContent").hidden = state.stage !== "self_learning";
@@ -660,8 +668,11 @@ function renderExperiment(state) {
       isRight ? "Right arrow" : "Left arrow",
     );
   }
-  experimentProgressFill.style.transform =
-    `scaleX(${Math.max(0, Math.min(1, state.progress))})`;
+  // 只在计时重新开始时立即归零。间歇想象的箭头、黑屏和短休息共用连续进度。
+  const progress = Math.max(0, Math.min(1, state.progress));
+  experimentProgressFill.style.transition = progress < previousProgress ? "none" : "";
+  experimentProgressFill.style.transform = `scaleX(${progress})`;
+  previousProgress = progress;
 }
 
 function renderComplete(state) {

@@ -99,6 +99,32 @@ class PipelineTests(unittest.TestCase):
         np.testing.assert_allclose(self.session.inputs.mean(axis=-1), 0, atol=1e-6)
         np.testing.assert_allclose(self.session.inputs.std(axis=-1), 1, atol=1e-6)
 
+    def test_switch_recordings_are_excluded_before_taking_three_second_windows(self) -> None:
+        for location in ("metadata/json", "protocol/json"):
+            with self.subTest(location=location):
+                with h5py.File(self.path, "r+") as source:
+                    for key in ("metadata/json", "protocol/json"):
+                        record = json.loads(source[key][()])
+                        record["experiment_mode"] = "switch_pure_MI" if key == location else "pure_MI"
+                        source[key][()] = json.dumps(record)
+                with self.assertRaisesRegex(ValueError, "switch_pure_MI"):
+                    load_session(self.path)
+
+    def test_tactile_v2_uses_only_the_window_starting_at_the_arrow(self) -> None:
+        with h5py.File(self.path, "r+") as source:
+            for key in ("metadata/json", "protocol/json"):
+                record = json.loads(source[key][()])
+                record["experiment_mode"] = "tactile_MI_v2"
+                source[key][()] = json.dumps(record)
+            trials = source["trials/table"][:]
+            trials["cue_start_sample"] += 100
+            source["trials/table"][:] = trials
+            raw = source["eeg/raw_uv"][:]
+        session = load_session(self.path)
+        for trial_id, window in zip(session.trial_ids, session.inputs):
+            start = int(trials[trial_id - 1]["cue_start_sample"])
+            np.testing.assert_array_equal(window, preprocess_window(raw[start:start + 750], session.preprocessing))
+
     def test_folds_are_balanced_disjoint_and_cover_once(self) -> None:
         folds = make_folds(self.session.labels, RESULTS_SEED)
         np.testing.assert_array_equal(folds, make_folds(self.session.labels, RESULTS_SEED))

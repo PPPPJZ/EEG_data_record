@@ -114,9 +114,9 @@ textarea:focus-visible {
 .mode-selection {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 24px;
-  width: min(920px, calc(100% - 40px));
-  margin: 64px auto;
+  gap: 18px;
+  width: min(1000px, calc(100% - 40px));
+  margin: 36px auto;
 }
 
 .restart-summary {
@@ -129,7 +129,9 @@ textarea:focus-visible {
 }
 
 .mode-card {
-  padding: 32px;
+  display: flex;
+  flex-direction: column;
+  padding: 22px 26px;
   background: #ffffff;
   text-align: left;
   border: 1px solid #bfc8cd;
@@ -154,6 +156,17 @@ textarea:focus-visible {
 
 .mode-card > span {
   font-size: 18px;
+}
+
+.mode-duration {
+  color: #5c6972;
+  font-size: 14px;
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+.mode-card p {
+  margin: 8px 0 0;
 }
 
 .mode-card p,
@@ -186,6 +199,10 @@ textarea:focus-visible {
   color: #68757e;
   font-size: 14px;
   line-height: 1.6;
+}
+
+.form-introduction p + p:not([hidden]) {
+  margin-top: 6px;
 }
 
 .form-grid {
@@ -528,7 +545,7 @@ textarea:focus-visible {
 
 .rest-content h1 {
   margin: 0;
-  font-size: 52px;
+  font-size: min(52px, 12vw);
   font-weight: 590;
   letter-spacing: 0;
 }

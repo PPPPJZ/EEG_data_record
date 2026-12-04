@@ -12,7 +12,11 @@ from typing import Any
 import h5py
 import numpy as np
 
-from config import HDF5_SCHEMA_NAME
+from config import (
+    EVENT_STIM_START, EVENT_STIM_STOP, HDF5_SCHEMA_NAME,
+    MODE_SWITCH_PURE_MI, MODE_TACTILE_MI_V2,
+)
+from trial_windows import trial_windows
 
 
 def _read_json_dataset(dataset: h5py.Dataset) -> dict:
@@ -67,31 +71,55 @@ def extract_trial(
     *,
     signal: str = "raw_uv",
     window: str = "whole_trial",
+    segment: int | None = None,
 ) -> np.ndarray:
-    """按 HDF5 中的实际边界提取一个 trial，返回 [samples, channels]。"""
+    """按实际采样边界返回 [samples, channels]。
+
+    switch_pure_MI 的想象、箭头或黑屏窗口需用 segment=1、2、3 选择一段。
+    tactile_MI_v2 另可提取 stimulation 和 post_stimulation_rest。
+    """
 
     if signal not in {"raw_uv", "filtered_uv"}:
         raise ValueError("signal must be raw_uv or filtered_uv")
     if session.get(signal) is None:
         raise ValueError(f"本文件未保存 {signal}，请使用 raw_uv")
-    boundary_fields = {
-        "whole_trial": ("rest_start_sample", "trial_end_sample"),
-        "motor_imagery": ("cue_start_sample", "trial_end_sample"),
-        "arrow_visible": ("cue_start_sample", "cue_end_sample"),
-        "imagery_black": ("cue_end_sample", "trial_end_sample"),
-    }
-    if window not in boundary_fields:
-        raise ValueError(f"unsupported trial window: {window}")
-
     trials = session["trials"]
     matches = trials[trials["trial_id"] == trial_id]
     if len(matches) != 1:
         raise ValueError(f"trial {trial_id} does not exist")
     row = matches[0]
-    start_field, end_field = boundary_fields[window]
-    start = int(row[start_field])
-    end = int(row[end_field])
-    if start < 0 or end < 0:
+    protocol = session.get("protocol", {})
+    recorded_mode = session.get("metadata", {}).get("experiment_mode")
+    mode = protocol.get("experiment_mode", recorded_mode)
+    if recorded_mode and recorded_mode != mode:
+        raise ValueError("会话信息与协议中的实验模式不一致")
+    if segment is not None and (mode != MODE_SWITCH_PURE_MI or window == "whole_trial"):
+        raise ValueError("segment 仅用于 switch_pure_MI 的分段想象、箭头或黑屏窗口")
+    if window == "whole_trial":
+        start, end = int(row["rest_start_sample"]), int(row["trial_end_sample"])
+    else:
+        cue = int(row["cue_start_sample"])
+        black = int(row["cue_end_sample"])
+        stop = int(row["trial_end_sample"])
+        bounds = {}
+        if mode in (MODE_SWITCH_PURE_MI, MODE_TACTILE_MI_V2):
+            events = session["events"]
+            events = events[events["trial_id"] == trial_id]
+            windows = trial_windows(row, events, mode, timing=protocol)
+            if mode == MODE_SWITCH_PURE_MI:
+                if type(segment) is not int or not 1 <= segment <= len(windows):
+                    raise ValueError("switch_pure_MI 请指定 segment=1、2 或 3，读取完整 trial 请用 whole_trial")
+                cue, black, stop = windows[segment - 1]
+            else:
+                stim_start = int(events["sample_index"][events["event_code"] == EVENT_STIM_START][0])
+                stim_stop = int(events["sample_index"][events["event_code"] == EVENT_STIM_STOP][0])
+                bounds["stimulation"] = (stim_start, stim_stop)
+                bounds["post_stimulation_rest"] = (stim_stop, cue)
+        bounds.update(motor_imagery=(cue, stop), arrow_visible=(cue, black), imagery_black=(black, stop))
+        if window not in bounds:
+            raise ValueError(f"unsupported trial window: {window}")
+        start, end = bounds[window]
+    if start < 0 or end < start:
         raise ValueError(f"trial {trial_id} is incomplete for window {window}")
     if end > len(session[signal]):
         raise ValueError(f"{signal} 未覆盖此 trial；旧滤波数据只保留历史前缀，请使用 raw_uv")

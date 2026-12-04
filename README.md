@@ -1,4 +1,4 @@
-# 运动想象 EEG 数据采集：pure\_MI / tactile\_MI / self\_learning
+# 运动想象 EEG 数据采集
 
 Python 按厂家 `ws_server_example.py` 协议接收 WebSocket EEG 推流，
 厂家默认推送 **32 通道、250 Hz**；本分支只保留以下 **11 通道**，
@@ -10,12 +10,14 @@ Python 按厂家 `ws_server_example.py` 协议接收 WebSocket EEG 推流，
 历史文件可按原标签读取。使用自主学习前，请按下文步骤用新通道数据重新训练 Teacher。
 
 其他通道在接收端选取后即丢弃。浏览器用于实验设置、11 路实时波形检查、
-运动想象提示和 teacher 光标反馈。支持三种采集模式：
+运动想象提示和 teacher 光标反馈。首页提供五种采集模式，另有 `restart_test` 用于续采。
 
 | 模式              | 刺激                                |
 | --------------- | --------------------------------- |
 | `pure_MI`       | 纯运动想象，沿用原有流程                      |
 | `tactile_MI`    | 在运动想象期间给同侧手腕施加高低交替震动              |
+| `tactile_MI_v2` | 想象前同侧震动 3 秒，停振 1 秒后显示箭头，每个 trial 共 12 秒 |
+| `switch_pure_MI` | 同方向想象三次，中间穿插休息，每个 trial 共 11 秒，仅采集 |
 | `self_learning` | 受试者自主选侧，用固定 ADFCNN teacher 控制蓝色小球 |
 
 本目录是可独立运行的发布目录，不依赖 `EEG_data_test` 或其他项目目录。
@@ -34,11 +36,11 @@ python app.py
 在其他电脑上，把 `cd` 的路径换成下载后的项目目录；Windows 的 conda 命令
 可在 Miniconda Prompt 或已初始化 conda 的 PowerShell 中执行。
 
-浏览器访问 \*\*<http://127.0.0.1:8000**。选择模式、确认受试者信息后，>
+浏览器访问 <http://127.0.0.1:8000>。选择模式、确认受试者信息后，
 本程序开始监听 **ws\://127.0.0.1:8765**。随后启动支持推流的厂家程序，
 连接设备并切换到 **EEG** 模式；本页收到有效数据后才能开始实验。
 首次联调建议选择 `pure_MI`，先设置左右手各 1 次并使用新的空输出文件夹。
-`tactile_MI` 还需打开蓝牙及 `HapticL`、`HapticR`。
+两种触觉模式还需打开蓝牙及 `HapticL`、`HapticR`。
 
 ### 厂家推流接入
 
@@ -244,7 +246,7 @@ bluetoothctl power on
 ```
 
 马达使用广播名定位，不依赖 macOS 地址或特定电脑路径。关闭其他占用
-马达的连接程序；厂家 EEG 程序需保持运行。`tactile_MI` 需要适配器支持同时连接 **2 个 BLE 马达**，
+马达的连接程序。厂家 EEG 程序需保持运行。两种触觉模式需要适配器支持同时连接 **2 个 BLE 马达**，
 具体能力取决于适配器与驱动。扫描过程串行协调，连接建立后会保持连接。
 
 旧版 BLE 数采和 Teacher 的验证记录不代表新设备已验证。
@@ -264,7 +266,7 @@ bluetoothctl power on
 Teacher 固定输入 `(750, 11)`，顺序与显示和 H5 完全一致。旧 8 路模型和含
 T3/T4 的旧 11 路模型均不兼容。切换到新版时按以下步骤操作。
 
-1. 用 `pure_MI` 或 `tactile_MI` 新建会话，采集带真实左右手标签的数据，两类都要有有效 trial。
+1. 用 `pure_MI`、`tactile_MI` 或 `tactile_MI_v2` 新建会话，采集带真实左右手标签的数据，两类都要有有效 trial。
 2. 在项目根目录执行 `python adfcnn/teacher.py --data "D:\EEG_data\新会话\motor_imagery.h5"`，替换为实际路径。
 3. 在 `self_learning` 页面选择新会话目录生成的 `adfcnn_teacher.pt`，等待模型加载和预热完成。
 
@@ -275,26 +277,26 @@ T3/T4 的旧 11 路模型均不兼容。切换到新版时按以下步骤操作�
 控制配置在 `self_learning/control.yaml`，详细使用方法见
 [自主学习模块说明](self_learning/README.md)。
 
-## pure\_MI / tactile\_MI 操作流程
+## 左右手箭头提示实验的操作流程
 
-1. 首页先选择 `pure_MI`、`tactile_MI` 或 `self_learning`。
+1. 首页选择 `pure_MI`、`tactile_MI`、`tactile_MI_v2` 或 `switch_pure_MI`。
 2. 填写受试者编号、日期、描述、左右手 trial 数、每 N 个 trial 的休息间隔
    和数据目录。左右手默认各 50 个，N 默认 20；每次按指定数量随机排列。
-3. `tactile_MI` 额外显示震动强度滑条：范围 0–1，步长 0.01，默认 **0.8**。
+3. 两种触觉模式额外显示震动强度滑条，范围 0–1，步长 0.01，默认 **0.8**。
 4. 数据目录需使用当前采集电脑上的绝对路径，允许不存在或为空。非空目录
    会被拒绝，不覆盖已有数据。例如：
    - macOS：`/Users/name/EEG_data/S001_tactile`
    - Windows：`C:\EEG_data\S001_tactile`
    - Linux：`/home/name/EEG_data/S001_tactile`
 5. 确认信息后才启动 EEG 接收。设备检查页不限时等待，检查选定的 11 路波形（可滚动）；
-   `tactile_MI` 同时显示左右马达连接状态，并提供“震动测试”。
+   两种触觉模式同时显示左右马达连接状态，并提供“震动测试”。
 6. 点击“震动测试”：两侧以设置的高档强度恒定震动 **2 秒**，之后自动停止。
    可重复测试；测试期间不能开始采集。
 7. 点击“开始采集”：先显示 5 秒十字准备页，此阶段不保存 EEG。随后进入
    正式 trial。
 8. 每完成 N 个 trial 且还有后续 trial，显示 3 秒闭眼提示，再进入 30 秒
    波形监控休息。剩余 6 秒响铃，倒计时归零后进入下一 trial 的休息阶段。
-9. 组间休息可暂停；手动点击继续会从头计时完整 30 秒。`tactile_MI` 此时
+9. 组间休息可暂停，手动点击继续会从头计时完整 30 秒。两种触觉模式此时
    也可测试震动；**测试期间暂缓计时，停止后从剩余时间继续**。原本手动
    暂停的倒计时仍保持暂停。
 10. 正式采集或组间休息时按 `Esc` 中断实验，保留已经采集的不完整数据；
@@ -302,7 +304,39 @@ T3/T4 的旧 11 路模型均不兼容。切换到新版时按以下步骤操作�
 
 ## trial 时序与触觉协议
 
-每个 trial 固定 **8 秒**，第一个 trial 也先休息：
+### tactile_MI_v2 · 想象前震动
+
+每个 trial 共 **12 秒**。全程记录 EEG，三个阶段各有一条进度条。
+
+| 时间 | 画面 | 同侧马达 |
+|---|---|---|
+| 0–2.5 秒 | 休息及剩余 trial 数 | 停止 |
+| 2.5–5.5 秒 | 静息感受震动 | 高低档交替 |
+| 5.5–6.5 秒 | 保持同一提示和进度条 | 停止 |
+| 6.5–8 秒 | 左或右箭头，开始 5.5 秒想象进度条 | 停止 |
+| 8–12 秒 | 黑屏，继续想象 | 停止 |
+
+震动侧与随后的箭头方向一致。事件 120 和 130 标记软件安排的起振与停振边界。
+到箭头时若马达尚未完成停止指令，程序中止并回退本 trial。ADFCNN 从箭头出现起取 3 秒。
+
+### switch_pure_MI · 同向间歇想象
+
+每个 trial 共 **11 秒**，无震动。前 3 秒显示休息、剩余 trial 数及独立进度条。
+后 8 秒共用一条连续进度条。三次箭头方向相同。
+
+| 想象片段 | 箭头 | 黑屏继续想象 | 随后休息 |
+|---|---|---|---|
+| 1 | 3–4 秒 | 4–5 秒 | 5–6 秒 |
+| 2 | 6–7 秒 | 7–8 秒 | 8–9 秒 |
+| 3 | 9–10 秒 | 10–11 秒 | trial 结束 |
+
+两次段间休息在黑屏中央显示“休息”，隐藏剩余 trial 数。全程连续记录 EEG。
+三段合计想象 6 秒，随机分配方向、组间休息计数、断点回退均以完整的 11 秒 trial 为单位。
+本模式暂不接入 ADFCNN 和自主学习。训练入口会拒绝该模式的文件，避免把休息纳入 3 秒训练窗口。
+
+### pure_MI 与 tactile_MI
+
+这两个模式每个 trial 固定 **8 秒**，第一个 trial 也先休息。
 
 | trial 内时间 | 视觉提示      | pure\_MI | tactile\_MI |
 | --------- | --------- | -------- | ----------- |
@@ -311,18 +345,21 @@ T3/T4 的旧 11 路模型均不兼容。切换到新版时按以下步骤操作�
 | 4.0–8.0 s | 黑屏运动想象    | 无震动      | 继续同侧高低交替震动  |
 | 8.0 s     | trial 结束  | —        | 立即发出停止命令    |
 
-箭头左侧 → `HapticL`；箭头右侧 → `HapticR`。对侧马达保持停止。
-刺激窗口从 cue 开始到 trial 结束，计划持续 **5.5 秒**，与运动想象进度条一致。
+`tactile_MI` 的刺激窗口从 cue 开始到 trial 结束，计划持续 **5.5 秒**，与运动想象进度条一致。
+
+### 两种触觉模式共用的震动设置
+
+左箭头对应 `HapticL`，右箭头对应 `HapticR`。对侧马达保持停止。
 准备阶段、trial 休息及组间休息都不施加实验震动；手动测试是单独的 2 秒测试。
 
 高档为滑条设置值，低档为 `max(0, 高档 - 0.15)`。例如高档 0.8 时：
 
 ```text
-cue + 0.00–0.25 s：0.80
-cue + 0.25–0.50 s：0.65
-cue + 0.50–0.75 s：0.80
-cue + 0.75–1.00 s：0.65
-……到 trial 结束停止
+起振后 0.00–0.25 s：0.80
+起振后 0.25–0.50 s：0.65
+起振后 0.50–0.75 s：0.80
+起振后 0.75–1.00 s：0.65
+重复至该模式的刺激窗口结束
 ```
 
 **每 0.25 秒切换一次档位，完整高低周期为 0.5 秒**。低档为非零时属于强度
@@ -335,7 +372,7 @@ cue + 0.75–1.00 s：0.65
 
 ## 断连与停止
 
-`tactile_MI` 只有在有效 EEG 信号和两个马达均就绪、没有测试运行时，才允许
+两种触觉模式只有在有效 EEG 信号和两个马达均就绪、没有测试运行时，才允许
 点击开始。实验正常完成、按 Esc 中断、服务正常关闭时均停止双马达。
 
 正式 trial 期间 EEG/马达断连会终止实验，停止马达，并回退删除当前
@@ -381,7 +418,7 @@ abort 事件。中断历史仅追加在数据 README 的“中断记录”，记
 
 ## 数据输出与读取
 
-每次实验输出一个 `motor_imagery.h5` 和一个中文 `README.md`。三种模式的
+每次实验输出一个 `motor_imagery.h5` 和一个中文 `README.md`。五种模式的
 EEG、事件及 trial 索引结构保持兼容，schema 版本为 **1.4**：
 
 | 路径                           | 内容                                               |
@@ -400,7 +437,7 @@ EEG、事件及 trial 索引结构保持兼容，schema 版本为 **1.4**：
 HDF5，也不补零，之后的数据继续追加到同一个文件。设备检查测试不写入
 实验文件；组间测试会记录命令，`trial_id=-1`，`context=test`。
 
-`pure_MI` 的命令表为空。新文件**不创建** **`/eeg/filtered_uv`**。
+无震动模式的命令表为空。新文件不创建 `/eeg/filtered_uv`。
 波形仍在内存中做原来的 50 Hz 陷波和两级 5–30 Hz 四阶 Butterworth 带通，
 显示范围 ±50 uV，文件中的原始数据不裁剪。
 `load_session.py` 同时读取旧文件；新文件的 `filtered_uv` 返回 `None`，
@@ -420,10 +457,23 @@ raw_uv = session["raw_uv"]
 channel_labels = session["protocol"]["channel_labels"]
 trials = session["trials"]
 haptic_commands = session["haptic_commands"]
-trial_1 = extract_trial(session, 1, window="motor_imagery")
+trial_1 = extract_trial(session, 1)  # 包含所有静息和想象阶段
+if mode == "switch_pure_MI":
+    segments = [extract_trial(session, 1, window="motor_imagery", segment=i)
+                for i in (1, 2, 3)]
+elif mode != "self_learning":
+    imagery = extract_trial(session, 1, window="motor_imagery")
+    if mode == "tactile_MI_v2":
+        stimulation = extract_trial(session, 1, window="stimulation")
+        pause = extract_trial(session, 1, window="post_stimulation_rest")
 ```
 
-分析时使用 `trials["cue_start_sample"]` 定位 cue，采样索引从零开始，切片左闭
+在 `switch_pure_MI` 中，trial 表的 cue 字段仅指第一次箭头。事件表逐次记录箭头出现
+（210/220）、消失（300）、段间休息（310）和 trial 结束（400）。分段提取
+`motor_imagery`、`arrow_visible` 或 `imagery_black` 时必须指定 `segment`。
+实际样本数取决于推流分块与事件时刻，请使用记录的边界。
+
+分析时使用 `trials["cue_start_sample"]` 定位首次 cue，采样索引从零开始，切片左闭
 右开。命令表的 `sample_index` 对应命令返回时的样本位置；请求/返回墙钟时间
 包含休息，可以与 `/events/table` 的 `wall_time_s` 比较。
 
@@ -439,7 +489,7 @@ python load_session.py /absolute/path/to/motor_imagery.h5 --export-csv /absolute
 python app.py --demo
 ```
 
-三种模式都可演示，EEG 和马达全部模拟，不扫描或控制真实外设。
+五种模式都可演示，EEG 和马达全部模拟，不扫描或控制真实外设。
 演示与真实采集均只显示和保存相同的 11 路电极。
 自主学习演示可直接使用 `--demo --mock-teacher`。
 快速检查可以按 20 倍速度执行，建议左右各 1 个 trial：
@@ -460,7 +510,7 @@ cd ..
 ```
 
 自动验证覆盖滤波、本地 WebSocket 的 32→11 路选取、原值落盘及电极顺序、
-单客户端限制、超时/错误数据断连、三种模式、休息、中断回滚及原文件续采。
+单客户端限制、超时/错误数据断连、五种模式、休息、中断回滚及原文件续采。
 集成测试还会用临时模拟会话在 CPU 上训练一个 epoch，加载生成的 Teacher 并检查自主学习反馈。
 它不能替代厂家硬件与两侧马达的物理时序验证。
 
@@ -476,6 +526,7 @@ haptics.py                双马达连接、测试、定时刺激和停止
 storage.py                HDF5 写入及实验 README
 restart.py                续采文件校验、完整 trial 前缀和恢复位置
 load_session.py           读取、trial 切片及可选 CSV 导出
+trial_windows.py          核对多阶段事件，按实际采样边界还原想象片段
 adfcnn/                   ADFCNN 训练、teacher 模型保存和 Feedback 推理
 self_learning/            自主学习原始窗口推理、光标控制与 control.yaml
 static/                   无构建依赖的网页界面

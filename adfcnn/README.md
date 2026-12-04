@@ -2,6 +2,10 @@
 
 本目录是 `EEG_data_record` 的 ADFCNN 模块。模型、H5 解析、预处理、训练和推理代码均在本目录内，不导入项目的其他 Python 模块。Python 环境由项目根目录的 `environment.yml` 和 `requirements.txt` 统一管理。
 
+`pure_MI`、`tactile_MI` 与 `tactile_MI_v2` 均从箭头出现的实际采样点开始取连续 3 秒。
+`tactile_MI_v2` 的刺激和停振阶段在箭头之前，不进入训练窗口。
+`switch_pure_MI` 仅用于采集，每段想象只有 2 秒。五折评估和 Teacher 训练会拒绝该模式的 H5，以免把休息数据混入训练。
+
 ## Windows 环境
 
 推荐 64 位 Windows 10/11、Python 3.11、NVIDIA GPU，以及支持 CUDA 12.8 的 NVIDIA 驱动。在 Anaconda Prompt 或已初始化 conda 的 PowerShell 中执行：

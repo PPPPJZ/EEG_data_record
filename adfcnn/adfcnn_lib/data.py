@@ -48,6 +48,11 @@ def load_session(
             raise ValueError(f"H5 缺少字段: {missing}")
         protocol = read_json(source, "protocol/json")
         metadata = read_json(source, "metadata/json")
+        if any(record.get("experiment_mode") == "switch_pure_MI" for record in (protocol, metadata)):
+            raise ValueError(
+                "switch_pure_MI 目前仅用于采集。每段想象只有 2 秒，"
+                "不能用连续 3 秒窗口训练 ADFCNN 或 Teacher。"
+            )
         if protocol.get("sample_rate_hz") != config.sampling_rate_hz:
             raise ValueError("H5 采样率必须为 250 Hz")
         validate_channel_layout(protocol, source["eeg"])

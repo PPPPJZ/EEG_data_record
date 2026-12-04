@@ -20,8 +20,13 @@ from config import (
     CUE_SECONDS,
     IMAGERY_BLACK_SECONDS,
     REST_SECONDS,
-    TASK_SECONDS,
-    TRIAL_SECONDS,
+    PRE_CUE_STIMULATION_SECONDS,
+    PRE_CUE_PAUSE_SECONDS,
+    SWITCH_REST_SECONDS,
+    SWITCH_REPETITIONS,
+    SWITCH_CUE_SECONDS,
+    SWITCH_IMAGERY_BLACK_SECONDS,
+    SWITCH_INTER_REST_SECONDS,
     DEFAULT_HAPTIC_INTENSITY,
     HAPTIC_DEVICE_NAMES,
     HAPTIC_INTENSITY_DIFFERENCE,
@@ -30,13 +35,17 @@ from config import (
     HAPTIC_TEST_SECONDS,
     MODE_PURE_MI,
     MODE_TACTILE_MI,
+    MODE_TACTILE_MI_V2,
+    MODE_SWITCH_PURE_MI,
+    EXPERIMENT_MODES,
     MODE_SELF_LEARNING,
     CLASS_NONE,
     DEFAULT_LEARNING_TRIALS,
     SELF_LEARNING_REST_SECONDS,
     SELF_LEARNING_TASK_SECONDS,
-    SELF_LEARNING_TRIAL_SECONDS,
     PREPARATION_SECONDS,
+    EVENT_TRIAL_START, EVENT_STIM_START, EVENT_STIM_STOP, EVENT_CUE_LEFT, EVENT_CUE_RIGHT,
+    EVENT_CUE_END, EVENT_SWITCH_REST, EVENT_SELF_LEARNING_START, EVENT_TRIAL_END,
 )
 
 
@@ -69,7 +78,7 @@ class SessionConfig:
 
     @property
     def tactile_enabled(self) -> bool:
-        return self.experiment_mode == MODE_TACTILE_MI
+        return self.experiment_mode in (MODE_TACTILE_MI, MODE_TACTILE_MI_V2)
 
     @property
     def haptic_low_intensity(self) -> float:
@@ -187,7 +196,7 @@ def create_session_config(
     teacher_model_path: str = "",
     mock_teacher: bool = False,
 ) -> SessionConfig:
-    if experiment_mode not in {MODE_PURE_MI, MODE_TACTILE_MI, MODE_SELF_LEARNING}:
+    if experiment_mode not in EXPERIMENT_MODES:
         raise ValueError("不支持的实验模式")
     learning = experiment_mode == MODE_SELF_LEARNING
     if learning:
@@ -242,6 +251,43 @@ def build_trial_sequence(config: SessionConfig) -> list[int]:
     return sequence
 
 
+def planned_trial_events(
+    class_id: int, rest_start_s: float, timing: dict,
+) -> list[tuple[int, float]]:
+    """按时间列出一个完整 trial 的事件。时间从采集开始计算，不计组间休息。"""
+    events = [(EVENT_TRIAL_START, rest_start_s)]
+    t = rest_start_s + timing["rest_seconds"]
+    if timing["experiment_mode"] == MODE_SELF_LEARNING:
+        events.append((EVENT_SELF_LEARNING_START, t))
+    else:
+        # 旧 pure_MI / tactile_MI 协议没有前置震动和重复想象字段。
+        if timing.get("pre_cue_stimulation_seconds", 0):
+            events.append((EVENT_STIM_START, t))
+            t += timing["pre_cue_stimulation_seconds"]
+            events.append((EVENT_STIM_STOP, t))
+            t += timing["pre_cue_pause_seconds"]
+        cue = EVENT_CUE_LEFT if class_id == CLASS_LEFT else EVENT_CUE_RIGHT
+        for repeat in range(timing.get("imagery_repetitions", 1)):
+            if repeat:
+                events.append((EVENT_SWITCH_REST, t))
+                t += timing["inter_imagery_rest_seconds"]
+            events.append((cue, t))
+            t += timing["cue_visible_seconds"]
+            events.append((EVENT_CUE_END, t))
+            t += timing["imagery_black_seconds"]
+    events.append((EVENT_TRIAL_END, rest_start_s + timing["trial_seconds"]))
+    return events
+
+
+def first_cue_offset(timing: dict) -> float:
+    """首次箭头（自主学习为控制开始）相对 trial 起点的秒数，兼容旧协议。"""
+    return (
+        timing["rest_seconds"]
+        + timing.get("pre_cue_stimulation_seconds", 0.0)
+        + timing.get("pre_cue_pause_seconds", 0.0)
+    )
+
+
 def build_trial_plans(
     sequence: list[int],
     break_every_trials: int = DEFAULT_BREAK_EVERY_TRIALS,
@@ -252,12 +298,15 @@ def build_trial_plans(
         raise ValueError("break_every_trials must be positive")
     plans: list[TrialPlan] = []
     learning = experiment_mode == MODE_SELF_LEARNING
+    timing = protocol_dict(break_every_trials, experiment_mode=experiment_mode)
+    # trial 表保留首次箭头边界，后续各段的实际边界记录在事件表。
+    first_cue = first_cue_offset(timing)
     for zero_based_index, class_id in enumerate(sequence):
         if class_id not in ({CLASS_NONE} if learning else {CLASS_LEFT, CLASS_RIGHT}):
             raise ValueError(f"unsupported class id: {class_id}")
-        rest_start = zero_based_index * (SELF_LEARNING_TRIAL_SECONDS if learning else TRIAL_SECONDS)
-        cue_start = rest_start + (SELF_LEARNING_REST_SECONDS if learning else REST_SECONDS)
-        cue_end = cue_start if learning else cue_start + CUE_SECONDS
+        rest_start = zero_based_index * timing["trial_seconds"]
+        cue_start = rest_start + first_cue
+        cue_end = cue_start + timing["cue_visible_seconds"]
         plans.append(
             TrialPlan(
                 trial_id=zero_based_index + 1,
@@ -266,10 +315,7 @@ def build_trial_plans(
                 planned_rest_start_s=rest_start,
                 planned_cue_start_s=cue_start,
                 planned_cue_end_s=cue_end,
-                planned_trial_end_s=(
-                    cue_start + SELF_LEARNING_TASK_SECONDS if learning
-                    else cue_end + IMAGERY_BLACK_SECONDS
-                ),
+                planned_trial_end_s=rest_start + timing["trial_seconds"],
             )
         )
     return plans
@@ -281,8 +327,42 @@ def protocol_dict(
     experiment_mode: str = MODE_PURE_MI,
     haptic_intensity: float = DEFAULT_HAPTIC_INTENSITY,
 ) -> dict:
-    tactile = experiment_mode == MODE_TACTILE_MI
+    if experiment_mode not in EXPERIMENT_MODES:
+        raise ValueError("不支持的实验模式")
+    pre_stim = experiment_mode == MODE_TACTILE_MI_V2
+    tactile = experiment_mode == MODE_TACTILE_MI or pre_stim
+    switch = experiment_mode == MODE_SWITCH_PURE_MI
     learning = experiment_mode == MODE_SELF_LEARNING
+    rest, cue, black = REST_SECONDS, CUE_SECONDS, IMAGERY_BLACK_SECONDS
+    if switch:
+        rest, cue, black = SWITCH_REST_SECONDS, SWITCH_CUE_SECONDS, SWITCH_IMAGERY_BLACK_SECONDS
+    elif learning:
+        rest, cue, black = SELF_LEARNING_REST_SECONDS, 0.0, 0.0
+    stim = PRE_CUE_STIMULATION_SECONDS if pre_stim else 0.0
+    pause = PRE_CUE_PAUSE_SECONDS if pre_stim else 0.0
+    repeats = SWITCH_REPETITIONS if switch else 1
+    gap = SWITCH_INTER_REST_SECONDS if switch else 0.0
+    imagery = SELF_LEARNING_TASK_SECONDS if learning else repeats * (cue + black)
+    span = imagery + (repeats - 1) * gap
+    stimulation_window = None
+    if pre_stim:
+        stimulation_window = "stim_start inclusive to stim_stop exclusive"
+    elif tactile:
+        stimulation_window = "cue_start inclusive to trial_end exclusive"
+    slices = {
+        "whole_trial": "[rest_start_sample:trial_end_sample]",
+        "motor_imagery": "[cue_start_sample:trial_end_sample]",
+        "arrow_visible": "[cue_start_sample:cue_end_sample]",
+        "imagery_black": "[cue_end_sample:trial_end_sample]",
+    }
+    if pre_stim:
+        slices.update(stimulation="[stim_start:stim_stop]", post_stimulation_rest="[stim_stop:cue_start_sample]")
+    if switch:
+        slices.update(
+            motor_imagery="[segment_cue:next_rest_or_trial_end]",
+            arrow_visible="[segment_cue:segment_cue_end]",
+            imagery_black="[segment_cue_end:next_rest_or_trial_end]",
+        )
     return {
         "experiment_mode": experiment_mode,
         "instruction": "none; subject chooses privately" if learning else "left/right visual cue",
@@ -298,18 +378,23 @@ def protocol_dict(
             ),
             "step_seconds": HAPTIC_STEP_SECONDS,
             "full_cycle_seconds": 2 * HAPTIC_STEP_SECONDS,
-            "window": "cue_start inclusive to trial_end exclusive",
+            "window": stimulation_window,
             "side": "ipsilateral to visual instruction",
             "test_seconds": HAPTIC_TEST_SECONDS,
             "test_pattern": "both motors at constant high intensity",
             "break_test_behavior": "freeze countdown during test; then resume",
             "synchronization": "software scheduled; BLE acknowledgement is not physical onset",
         },
-        "rest_seconds": SELF_LEARNING_REST_SECONDS if learning else REST_SECONDS,
-        "cue_visible_seconds": 0 if learning else CUE_SECONDS,
-        "imagery_black_seconds": 0 if learning else IMAGERY_BLACK_SECONDS,
-        "motor_imagery_window_seconds": SELF_LEARNING_TASK_SECONDS if learning else TASK_SECONDS,
-        "trial_seconds": SELF_LEARNING_TRIAL_SECONDS if learning else TRIAL_SECONDS,
+        "rest_seconds": rest,
+        "pre_cue_stimulation_seconds": stim,
+        "pre_cue_pause_seconds": pause,
+        "cue_visible_seconds": cue,
+        "imagery_black_seconds": black,
+        "imagery_repetitions": repeats,
+        "inter_imagery_rest_seconds": gap,
+        "motor_imagery_window_seconds": imagery,
+        "task_span_seconds": span,
+        "trial_seconds": rest + stim + pause + span,
         "preparation_seconds": PREPARATION_SECONDS,
         "break_every_trials": break_every_trials,
         "break_instruction_seconds": BREAK_INSTRUCTION_SECONDS,
@@ -319,11 +404,10 @@ def protocol_dict(
         "break_pause_behavior": (
             "pause freezes countdown; continue restarts a full countdown"
         ),
-        "motor_imagery_window": "cue_start inclusive to trial_end exclusive",
-        "sample_slices": {
-            "whole_trial": "[rest_start_sample:trial_end_sample]",
-            "motor_imagery": "[cue_start_sample:trial_end_sample]",
-            "arrow_visible": "[cue_start_sample:cue_end_sample]",
-            "imagery_black": "[cue_end_sample:trial_end_sample]",
-        },
+        "motor_imagery_window": (
+            "each cue to next rest or trial end, excluding rests; trial cue fields refer to first cue"
+            if switch else "cue_start inclusive to trial_end exclusive"
+        ),
+        "sample_slices": slices,
+        "sample_slice_boundaries": "Use /events/table sample_index for each phase, start inclusive, end exclusive",
     }
