@@ -1,23 +1,26 @@
-# 运动想象 EEG 数据采集：pure_MI / tactile_MI / self_learning
+# 运动想象 EEG 数据采集：pure\_MI / tactile\_MI / self\_learning
 
 Python 按厂家 `ws_server_example.py` 协议接收 WebSocket EEG 推流，
 厂家默认推送 **32 通道、250 Hz**；本分支只保留以下 **11 通道**，
 显示、H5 保存、ADFCNN 训练与推理均严格使用此顺序：
 
-`F3、Fz、F4、T3、C3、Cz、C4、T4、P3、Pz、P4`
+`F3、Fz、F4、C3、Cz、C4、P3、Pz、P4、Fp1、Fp2`
+
+**从旧版切换时请新建会话。** 旧版 11 路文件中的 T3、T4 无法替代 Fp1、Fp2。
+历史文件可按原标签读取。使用自主学习前，请按下文步骤用新通道数据重新训练 Teacher。
 
 其他通道在接收端选取后即丢弃。浏览器用于实验设置、11 路实时波形检查、
 运动想象提示和 teacher 光标反馈。支持三种采集模式：
 
-| 模式 | 刺激 |
-|---|---|
-| `pure_MI` | 纯运动想象，沿用原有流程 |
-| `tactile_MI` | 在运动想象期间给同侧手腕施加高低交替震动 |
+| 模式              | 刺激                                |
+| --------------- | --------------------------------- |
+| `pure_MI`       | 纯运动想象，沿用原有流程                      |
+| `tactile_MI`    | 在运动想象期间给同侧手腕施加高低交替震动              |
 | `self_learning` | 受试者自主选侧，用固定 ADFCNN teacher 控制蓝色小球 |
 
 本目录是可独立运行的发布目录，不依赖 `EEG_data_test` 或其他项目目录。
 
-## 快速启动：已有 EEG_hardware 环境
+## 快速启动：已有 EEG\_hardware 环境
 
 在终端中运行：
 
@@ -31,8 +34,8 @@ python app.py
 在其他电脑上，把 `cd` 的路径换成下载后的项目目录；Windows 的 conda 命令
 可在 Miniconda Prompt 或已初始化 conda 的 PowerShell 中执行。
 
-浏览器访问 **http://127.0.0.1:8000**。选择模式、确认受试者信息后，
-本程序开始监听 **ws://127.0.0.1:8765**。随后启动支持推流的厂家程序，
+浏览器访问 \*\*<http://127.0.0.1:8000**。选择模式、确认受试者信息后，>
+本程序开始监听 **ws\://127.0.0.1:8765**。随后启动支持推流的厂家程序，
 连接设备并切换到 **EEG** 模式；本页收到有效数据后才能开始实验。
 首次联调建议选择 `pure_MI`，先设置左右手各 1 次并使用新的空输出文件夹。
 `tactile_MI` 还需打开蓝牙及 `HapticL`、`HapticR`。
@@ -69,12 +72,12 @@ python app.py
 厂家 EXE 与本项目运行在同一台电脑时，两端均使用 `127.0.0.1:8765` 即可。
 它与设备的以太网地址是两条不同链路：
 
-| 设置位置 | 当前设备的设置 | 用途 |
-|---|---|---|
-| Windows 以太网 | `192.168.1.10` / `255.255.255.0`，直连时网关和 DNS 留空 | 电脑地址 |
-| 厂家“网络连接”窗口 | 设备 IP `192.168.1.144`，掩码 `255.255.255.0`，端口 `5001` | 连接 EEG 硬件 |
-| 厂家 `streaming.server_url` | `ws://127.0.0.1:8765` | 向本项目推送脑电 |
-| 浏览器 | `http://127.0.0.1:8000` | 实验设置和 H5 记录控制 |
+| 设置位置                      | 当前设备的设置                                            | 用途            |
+| ------------------------- | -------------------------------------------------- | ------------- |
+| Windows 以太网               | `192.168.1.10` / `255.255.255.0`，直连时网关和 DNS 留空     | 电脑地址          |
+| 厂家“网络连接”窗口                | 设备 IP `192.168.1.144`，掩码 `255.255.255.0`，端口 `5001` | 连接 EEG 硬件     |
+| 厂家 `streaming.server_url` | `ws://127.0.0.1:8765`                              | 向本项目推送脑电      |
+| 浏览器                       | `http://127.0.0.1:8000`                            | 实验设置和 H5 记录控制 |
 
 这些设备 IP 适用于当前已核查的设备配置，换设备后应以实际设备地址为准。
 厂家 EXE 内部使用 TCP `5001` 控制、TCP `5002` 心跳、UDP `5051` 接收数据；
@@ -83,7 +86,7 @@ python app.py
 同机操作顺序：
 
 1. 启动本项目、打开网页，提交受试者信息，进入“设备与信号检查”页，
-   确认显示“正在监听 ws://127.0.0.1:8765”。
+   确认显示“正在监听 ws\://127.0.0.1:8765”。
 2. 从厂家安装目录启动 `exam_app.exe`，选择设备网络地址，点击“连接”。
    “测试连接”只检查控制端口；需要点击“连接”才保存设置并进入采集界面。
 3. 在厂家界面点击 **EEG**，确保不是 `NOISE`、`CAL` 或阻抗检测模式，
@@ -114,7 +117,7 @@ python app.py
 
 #### 原始数据与厂家滤波
 
-**该新版发送的是 `current_chunk_filtered_data_for_edf`，与交给 EDF
+**该新版发送的是** **`current_chunk_filtered_data_for_edf`，与交给 EDF
 录制器的是同一批滤波结果。** 数据先由厂家解码、换算为微伏，再经过
 `ys_filter`，以及可选的 `internal_filter`，最后进入转发队列。
 
@@ -158,17 +161,19 @@ python app.py --eeg-ws-host 127.0.0.1 --eeg-ws-port 8765 --eeg-channels 32 --eeg
 25–32: X7, X6, X5, X4, X3, X2, X1, A2
 ```
 
-接收端按名称选取厂家第 **1、13、21、5、14、12、22、19、15、11、23** 行
+接收端按名称选取厂家第 **1、13、21、14、12、22、15、11、23、2、9** 行
 （从 1 开始），重排为上述 11 路顺序，保持原数值、单位与参考方式。
 默认输入表位于 `config.py` 的 `EEG_WS_CHANNEL_LABELS`；更换设备或接线后需重新核对，
 可用 `--eeg-channel-labels "名称1,名称2,..."` 按发送顺序覆盖全部输入名称。
 `--eeg-channels` 只描述厂家包的行数，不会增加保存或显示的通道数；
 缺少所需电极、名称重复或标签数不符时拒绝启动。
+若厂家只发 11 行，使用 `--eeg-channels 11` 时默认假定输入已按本页开头的顺序排列。
+无标签的数据包无法自动识别接线或旧顺序，请核对发送端，顺序不同时显式传入全部标签。
 
 输出电极定义统一来自 `adfcnn/adfcnn_lib/config.py` 的 `CHANNEL_NAMES`。
 H5 的 `channel_count=11`、`channel_labels` 记录最终列顺序，
 `acquisition.source_channel_labels` 和 `selected_source_channels` 记录来源映射。
-续采要求输出顺序和来源映射一致；本分支不续采旧 8/32 通道文件，已有文件不自动转换。
+续采要求输出顺序和来源映射一致。旧 8 路、含 T3/T4 的旧 11 路及 32 路文件均不能直接续采。
 
 历史发送模块兼容性测试：在独立 Python 3.10 进程中加载上述 EXE
 内嵌的实际发送模块及其 WebSocket 库，输入 32 通道、250 Hz 的测试数据，
@@ -224,11 +229,11 @@ python -m pip install -r requirements.txt -c constraints-tested.txt
 
 ### 操作系统准备
 
-| 系统 | 要求 |
-|---|---|
-| macOS | 开启蓝牙，允许运行 Python 的终端或 IDE 访问蓝牙；权限在“系统设置 → 隐私与安全性 → 蓝牙”中检查 |
-| Windows | 推荐 Windows 10/11，使用支持 BLE 的适配器与正常工作的驱动，开启系统蓝牙 |
-| Linux | 需要运行 BlueZ（建议 5.55 或以上）、D-Bus 和可访问蓝牙适配器的普通用户会话；开启适配器并解除 rfkill 屏蔽 |
+| 系统      | 要求                                                                |
+| ------- | ----------------------------------------------------------------- |
+| macOS   | 开启蓝牙，允许运行 Python 的终端或 IDE 访问蓝牙；权限在“系统设置 → 隐私与安全性 → 蓝牙”中检查         |
+| Windows | 推荐 Windows 10/11，使用支持 BLE 的适配器与正常工作的驱动，开启系统蓝牙                     |
+| Linux   | 需要运行 BlueZ（建议 5.55 或以上）、D-Bus 和可访问蓝牙适配器的普通用户会话；开启适配器并解除 rfkill 屏蔽 |
 
 Ubuntu / Debian 的 Linux 系统准备示例：
 
@@ -246,7 +251,7 @@ bluetoothctl power on
 新版本使用本地 WebSocket 推流测试接收与存储；真实厂家推流、单位和触觉同步仍需实机验证。Python 依赖不能
 代替操作系统蓝牙服务、权限或设备驱动。
 
-## self_learning
+## self\_learning
 
 选择自主学习后，设置总 trial 数（默认 100）和 teacher 模型绝对路径，
 不填写左右手 trial 数，也不连接马达。设备检查页右上显示模型加载及预热状态，
@@ -256,16 +261,21 @@ bluetoothctl power on
 
 本阶段标签为未知 `-1`，模型反馈单独保存，不代表受试者真实选择。
 模型只用原始 EEG 窗口的 40 Hz FIR 和标准化，与波形显示滤波独立。
-Teacher 固定输入 `(750, 11)`，顺序与显示和 H5 完全一致，不再需要
-`TEACHER_CHANNELS` / `--teacher-channels`。离线 ADFCNN 可直接读取本分支
-新采集的 11 通道 H5。旧头环的 8 通道 Teacher 不兼容，须用脑电帽带左右手标签的
-数据重新训练；加载旧权重会明确提示重新训练，不会自动补零或裁剪权重。
+Teacher 固定输入 `(750, 11)`，顺序与显示和 H5 完全一致。旧 8 路模型和含
+T3/T4 的旧 11 路模型均不兼容。切换到新版时按以下步骤操作。
+
+1. 用 `pure_MI` 或 `tactile_MI` 新建会话，采集带真实左右手标签的数据，两类都要有有效 trial。
+2. 在项目根目录执行 `python adfcnn/teacher.py --data "D:\EEG_data\新会话\motor_imagery.h5"`，替换为实际路径。
+3. 在 `self_learning` 页面选择新会话目录生成的 `adfcnn_teacher.pt`，等待模型加载和预热完成。
+
+详见 [ADFCNN 训练与推理](adfcnn/README.md)。单独传给推理接口的数组没有电极标签，调用方需保证列顺序正确。
+
 厂家分块大小决定新窗口的到达频率；建议短块推送以获得及时反馈，40 ms
 调度不会创造尚未收到的新采样点。
 控制配置在 `self_learning/control.yaml`，详细使用方法见
 [自主学习模块说明](self_learning/README.md)。
 
-## pure_MI / tactile_MI 操作流程
+## pure\_MI / tactile\_MI 操作流程
 
 1. 首页先选择 `pure_MI`、`tactile_MI` 或 `self_learning`。
 2. 填写受试者编号、日期、描述、左右手 trial 数、每 N 个 trial 的休息间隔
@@ -294,12 +304,12 @@ Teacher 固定输入 `(750, 11)`，顺序与显示和 H5 完全一致，不再�
 
 每个 trial 固定 **8 秒**，第一个 trial 也先休息：
 
-| trial 内时间 | 视觉提示 | pure_MI | tactile_MI |
-|---|---|---|---|
-| 0–2.5 s | 休息 | 无震动 | 无震动 |
-| 2.5–4.0 s | 左/右箭头 cue | 无震动 | 同侧高低交替震动 |
-| 4.0–8.0 s | 黑屏运动想象 | 无震动 | 继续同侧高低交替震动 |
-| 8.0 s | trial 结束 | — | 立即发出停止命令 |
+| trial 内时间 | 视觉提示      | pure\_MI | tactile\_MI |
+| --------- | --------- | -------- | ----------- |
+| 0–2.5 s   | 休息        | 无震动      | 无震动         |
+| 2.5–4.0 s | 左/右箭头 cue | 无震动      | 同侧高低交替震动    |
+| 4.0–8.0 s | 黑屏运动想象    | 无震动      | 继续同侧高低交替震动  |
+| 8.0 s     | trial 结束  | —        | 立即发出停止命令    |
 
 箭头左侧 → `HapticL`；箭头右侧 → `HapticR`。对侧马达保持停止。
 刺激窗口从 cue 开始到 trial 结束，计划持续 **5.5 秒**，与运动想象进度条一致。
@@ -337,7 +347,7 @@ EEG 套接字关闭、连续 3 秒未收到有效 EEG（可配置），或收到
 组间休息期间断连会暂停倒计时并自动
 重连；所有所需设备就绪、EEG 信号恢复后，操作者点击继续，重新计时 30 秒。
 
-## restart_test：继续原实验
+## restart\_test：继续原实验
 
 1. 首页选择 `restart_test`。输入原 H5 的绝对路径，或其所在文件夹；文件夹
    自动定位其中的 `motor_imagery.h5`，文件路径则使用指定文件。
@@ -362,7 +372,7 @@ abort 事件。中断历史仅追加在数据 README 的“中断记录”，记
 续采不接受不兼容的采样率、通道、显示滤波设置，或不同的真实/演示运行方式。
 旧设备的真实 BLE 文件仍可读取，但不允许将新 WebSocket 设备数据续写到其中；
 新设备应新建会话。同配置的 WebSocket 文件可按原流程多次续采。
-`Esc` 仍保存已有的部分数据；若之后通过 restart_test 继续，未完成 trial
+`Esc` 仍保存已有的部分数据；若之后通过 restart\_test 继续，未完成 trial
 同样先清除并重做。
 
 写零失败时程序尝试主动断开该马达，依赖原 XIAO 固件的“断连停机”行为。
@@ -374,23 +384,23 @@ abort 事件。中断历史仅追加在数据 README 的“中断记录”，记
 每次实验输出一个 `motor_imagery.h5` 和一个中文 `README.md`。三种模式的
 EEG、事件及 trial 索引结构保持兼容，schema 版本为 **1.4**：
 
-| 路径 | 内容 |
-|---|---|
-| `/metadata/json` | 受试者信息、模式、震动高档、随机种子、状态和运行环境标记 |
-| `/protocol/json` | 时序、滤波、类别、触觉协议及事件编码 |
-| `/eeg/raw_uv` | 250 Hz，选定 11 通道，接收原始微伏数据 `[samples, 11]`，float32 |
-| `/events/table` | 协议事件时间和对应 EEG 样本索引 |
-| `/trials/table` | 随机序列、block_id、cue 等实际采样边界 |
-| `/haptics/commands` | 震动命令侧别、百分比、trial_id、请求/返回时间、样本索引及成败 |
-| `/self_learning/feedback` | 仅自主学习：窗口边界、模型概率、控制与位置及耗时 |
-| `/self_learning/config_json` | 仅自主学习：teacher 哈希、预处理、控制配置及测速结果 |
-| `/quality` | 样本覆盖率、时间误差、异常数据包及震动命令失败数 |
+| 路径                           | 内容                                               |
+| ---------------------------- | ------------------------------------------------ |
+| `/metadata/json`             | 受试者信息、模式、震动高档、随机种子、状态和运行环境标记                     |
+| `/protocol/json`             | 时序、滤波、类别、触觉协议及事件编码                               |
+| `/eeg/raw_uv`                | 250 Hz，选定 11 通道，接收原始微伏数据 `[samples, 11]`，float32 |
+| `/events/table`              | 协议事件时间和对应 EEG 样本索引                               |
+| `/trials/table`              | 随机序列、block\_id、cue 等实际采样边界                       |
+| `/haptics/commands`          | 震动命令侧别、百分比、trial\_id、请求/返回时间、样本索引及成败             |
+| `/self_learning/feedback`    | 仅自主学习：窗口边界、模型概率、控制与位置及耗时                         |
+| `/self_learning/config_json` | 仅自主学习：teacher 哈希、预处理、控制配置及测速结果                   |
+| `/quality`                   | 样本覆盖率、时间误差、异常数据包及震动命令失败数                         |
 
 准备和设备检查 EEG 不保存。组间休息继续接收、滤波和显示 EEG，但不写入
 HDF5，也不补零，之后的数据继续追加到同一个文件。设备检查测试不写入
 实验文件；组间测试会记录命令，`trial_id=-1`，`context=test`。
 
-`pure_MI` 的命令表为空。新文件**不创建 `/eeg/filtered_uv`**。
+`pure_MI` 的命令表为空。新文件**不创建** **`/eeg/filtered_uv`**。
 波形仍在内存中做原来的 50 Hz 陷波和两级 5–30 Hz 四阶 Butterworth 带通，
 显示范围 ±50 uV，文件中的原始数据不裁剪。
 `load_session.py` 同时读取旧文件；新文件的 `filtered_uv` 返回 `None`，
@@ -407,6 +417,7 @@ from load_session import extract_trial, load_session
 session = load_session("/absolute/path/to/motor_imagery.h5")
 mode = session["metadata"].get("experiment_mode", "pure_MI")
 raw_uv = session["raw_uv"]
+channel_labels = session["protocol"]["channel_labels"]
 trials = session["trials"]
 haptic_commands = session["haptic_commands"]
 trial_1 = extract_trial(session, 1, window="motor_imagery")
@@ -443,10 +454,14 @@ python app.py --demo --time-scale 0.05
 
 ```bash
 python -m unittest discover -s tests -v
+cd adfcnn
+python -m unittest discover -s tests -v
+cd ..
 ```
 
 自动验证覆盖滤波、本地 WebSocket 的 32→11 路选取、原值落盘及电极顺序、
 单客户端限制、超时/错误数据断连、三种模式、休息、中断回滚及原文件续采。
+集成测试还会用临时模拟会话在 CPU 上训练一个 epoch，加载生成的 Teacher 并检查自主学习反馈。
 它不能替代厂家硬件与两侧马达的物理时序验证。
 
 ## 目录与硬件参数

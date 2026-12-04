@@ -60,16 +60,17 @@ Model: D:\data_record\Haoyu_Xu\pure_MI_1\adfcnn_teacher.pt
 python teacher.py --data "D:\data_record\Haoyu_Xu\pure_MI_1\motor_imagery.h5" --output "D:\models\Haoyu_Xu_v2.pt" --verbose
 ```
 
-模型文件含 CPU 权重、网络配置、完整预处理参数、通道/类别约定、最终 epoch、最终训练 loss/学习率、训练 seed、全部训练 trial ID、实际类别计数、全量训练协议和软件版本。由于没有留出评估集，模型文件不记录 val/test Accuracy。`Predictor` 使用权重及配置恢复推理流程，加载时不依赖训练 H5、原始数据路径或训练机器的 GPU 编号；新旧 teacher 文件均可用于现有推理入口。
+模型文件含 CPU 权重、网络配置、完整预处理参数、通道/类别约定、最终 epoch、最终训练 loss/学习率、训练 seed、全部训练 trial ID、实际类别计数、全量训练协议和软件版本。由于没有留出评估集，模型文件不记录 val/test Accuracy。`Predictor` 加载时会核对模型版本和训练通道顺序，无需训练 H5、原始数据路径或训练机器的 GPU 编号。
+
+当前模型版本为 `adfcnn_cap11_750_v3`。旧版 11 路使用 T3、T4，缺少 Fp1、Fp2。即使输入维度相同，也不能沿用旧权重或给旧数据改标签。请用新顺序采集带左右手标签的 H5，重新运行 `teacher.py`，再为自主学习选择新模型。旧 8 路权重也不兼容。
 
 ## reasoning：原始 3 秒窗口分类
 
 输入必须为 **原始微伏 EEG**，形状严格为 `(750, 11)`，250 Hz，列顺序
-`F3、Fz、F4、T3、C3、Cz、C4、T4、P3、Pz、P4`，包含完整 cue 后 3 秒数据。
+`F3、Fz、F4、C3、Cz、C4、P3、Pz、P4、Fp1、Fp2`。
+有提示的训练试次取 cue 后 3 秒，自主学习按相同列顺序使用滑动窗口。
 不要传入软件已经滤波、裁剪、标准化的信号，不要转置，也不要包含标签列。
-本分支的训练读取、空间卷积和推理均使用这 11 路。模型版本为
-`adfcnn_cap11_750_v2`；旧头环 8 通道权重不兼容，须用新采集的带标签脑电帽 H5
-重新运行 `teacher.py` 训练。旧 8/32 通道 H5 不会自动裁剪或改名。
+训练入口要求 H5 的 `protocol/json` 声明上述 11 路及顺序，并核对文件中已有的 `/eeg` 标签、来源行号和 Teacher 标签。不会自动裁剪或改名。独立传入的 NumPy 数组和 `.npy` 窗口没有通道标签，调用方须按 `predictor.preprocessing.channel_names` 核对列顺序。
 
 分类 ID：`0=left_hand`（左手），`1=right_hand`（右手）。
 
@@ -94,7 +95,7 @@ print(result.class_id, result.class_name, result.probabilities)
 # probabilities 的顺序固定为 (left_hand, right_hand)。
 ```
 
-当前 Windows 11、Python 3.11.17、RTX 5060 Laptop GPU、PyTorch 2.11.0+cu128 环境下，使用真实 H5 单窗预热后重复 500 次，`predict_details()` 端到端中位数为 **2.44 ms**，P95 为 **2.58 ms**；其中模型前向中位数为 1.41 ms，其余主要为 FIR 预处理和数据传输。模型加载不计入上述时间。新进程中，模型加载后的首次调用因 MNE/PyTorch 延迟初始化约为 2.32 s，因此实时采集前必须完成上面的预热；具体时延会随硬件、驱动和系统负载变化。
+旧配置的历史测速仅供参考。在 Windows 11、Python 3.11.17、RTX 5060 Laptop GPU、PyTorch 2.11.0+cu128 环境下，使用真实 H5 单窗预热后重复 500 次，`predict_details()` 端到端中位数为 **2.44 ms**，P95 为 **2.58 ms**，其中模型前向中位数为 1.41 ms。模型加载不计入上述时间。新进程中，模型加载后的首次调用因 MNE/PyTorch 延迟初始化约为 2.32 s。实时采集前请用新模型预热并检查实际时延。
 
 上例调用方可在 `adfcnn` 中运行；若外部程序与 `adfcnn` 同级，也可 `from adfcnn.adfcnn_lib.inference import Predictor`。无需修改库里的路径。`predict` 每次返回 Python `int`；概率为 softmax 输出，未做置信度校准。
 

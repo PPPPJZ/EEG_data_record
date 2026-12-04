@@ -26,7 +26,8 @@ from ws_eeg import WebSocketEEGSource
 CHANNELS = 32
 OUTPUT_CHANNELS = 11
 # 独立列出厂家一基行号，防止测试仅重复实现的索引计算。
-SELECTED = np.array([1, 13, 21, 5, 14, 12, 22, 19, 15, 11, 23]) - 1
+EXPECTED_LABELS = ("F3", "Fz", "F4", "C3", "Cz", "C4", "P3", "Pz", "P4", "Fp1", "Fp2")
+SELECTED = np.array([1, 13, 21, 14, 12, 22, 15, 11, 23, 2, 9]) - 1
 CHUNK = 25
 SAMPLE_RATE = 250
 TIMEOUT = 0.3
@@ -43,18 +44,25 @@ def address(source):
 
 class DecoderTest(unittest.TestCase):
     def test_vendor_electrode_order_reaches_browser_state(self):
-        expected = (
-            "F3", "Fz", "F4", "T3", "C3", "Cz", "C4", "T4", "P3", "Pz", "P4",
-        )
         service = ApplicationService()
-        self.assertEqual(service.stream.channel_labels, expected)
-        self.assertEqual(service.state_payload()["eeg"]["channel_labels"], list(expected))
+        self.assertEqual(service.stream.channel_labels, EXPECTED_LABELS)
+        self.assertEqual(service.state_payload()["eeg"]["channel_labels"], list(EXPECTED_LABELS))
         self.assertEqual(
             ApplicationService(demo=True).stream.channel_labels,
-            expected,
+            EXPECTED_LABELS,
         )
         self.assertEqual(service.stream.channels, 11)
         np.testing.assert_array_equal(service.stream.selected_indices, SELECTED)
+
+    def test_eleven_row_input_uses_labels_and_rejects_old_montage(self):
+        raw = np.arange(11 * 5).reshape(11, 5)
+        for labels, data in (((), raw), (EXPECTED_LABELS[::-1], raw[::-1])):
+            stream = EEGStreamConfig(input_channels=11, input_channel_labels=labels)
+            source = WebSocketEEGSource(lambda *_: None, lambda *_: None, config=stream)
+            np.testing.assert_array_equal(source.decode(message(data)), raw)
+        old = ("F3", "Fz", "F4", "T3", "C3", "Cz", "C4", "T4", "P3", "Pz", "P4")
+        with self.assertRaisesRegex(ValueError, "Fp1, Fp2"):
+            EEGStreamConfig(input_channels=11, input_channel_labels=old)
 
     def test_explicit_channel_labels_override_vendor_defaults(self):
         stream = EEGStreamConfig(input_channel_labels=tuple(reversed(EEG_WS_CHANNEL_LABELS)))
@@ -105,6 +113,34 @@ class DecoderTest(unittest.TestCase):
 
 
 class WebSocketSourceTest(unittest.IsolatedAsyncioTestCase):
+    async def test_browser_preview_matches_filtered_vendor_rows_in_label_order(self):
+        service = ApplicationService(stream=EEGStreamConfig(port=0))
+        messages = []
+
+        async def collect(payload):
+            if payload["type"] == "samples":
+                messages.append(payload)
+
+        service.broadcast = collect
+        await service.start()
+        try:
+            with tempfile.TemporaryDirectory() as temp:
+                await service.configure_session(SessionForm(
+                    subject_id="PREVIEW", experiment_date="2026-10-24",
+                    left_trials=1, right_trials=0, output_dir=temp,
+                ))
+                await wait_until(lambda: service.source.server is not None)
+                async with websockets.connect(address(service.source)) as client:
+                    raw = np.random.default_rng(42).normal(size=(CHANNELS, 100))
+                    await client.send(message(raw))
+                    await wait_until(lambda: bool(messages))
+                    self.assertEqual(service.state_payload()["eeg"]["channel_labels"], list(EXPECTED_LABELS))
+                    self.assertEqual(messages[0]["channels"], len(EXPECTED_LABELS))
+                    expected = RealtimeEEGFilter().process(raw[SELECTED])
+                    np.testing.assert_array_equal(messages[0]["samples"], np.round(expected, 3))
+        finally:
+            await service.stop()
+
     async def test_teacher_receives_exact_selected_raw_channels(self):
         with tempfile.TemporaryDirectory() as temp:
             service = ApplicationService(

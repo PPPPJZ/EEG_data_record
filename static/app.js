@@ -475,6 +475,8 @@ function updateState(state) {
         channelLabels.join(",") !== eeg.channel_labels.join(",")) {
       channelCount = eeg.channels;
       channelLabels = eeg.channel_labels;
+      document.getElementById("teacherChannels").textContent =
+        `模型输入顺序为 ${channelLabels.join("、")}。使用旧通道训练的模型需要重新训练。`;
       previewData = Array.from({ length: channelCount }, () => []);
       waveformCanvas.style.minHeight = `${Math.max(520, channelCount * 64 + 36)}px`;
       previewNeedsDraw = true;

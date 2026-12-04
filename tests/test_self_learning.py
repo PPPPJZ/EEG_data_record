@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import tempfile
 import time
 import unittest
@@ -22,6 +23,10 @@ from config import (
 from load_session import load_session
 from self_learning.control import ControlConfig, CursorController, RawRingBuffer
 from self_learning.runtime import FeedbackRuntime
+from ws_eeg import WebSocketEEGSource
+
+
+EXPECTED_LABELS = ["F3", "Fz", "F4", "C3", "Cz", "C4", "P3", "Pz", "P4", "Fp1", "Fp2"]
 
 
 async def wait_until(predicate, timeout=10):
@@ -122,13 +127,20 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
 
             runtime.predictor = SlowPredictor()
             runtime.begin()
-            raw = np.arange(11 * 750, dtype=np.float32).reshape(11, 750)
+            # 每个厂家通道和采样点均可区分，核对真正传给 Predictor 的窗口。
+            source = WebSocketEEGSource(on_samples=lambda *_: None, on_status=lambda *_: None)
+            vendor = np.arange(32 * 750).reshape(32, 750)
+            raw = source.decode(json.dumps({
+                "type": "eeg_data", "sample_rate": 250, "data": vendor.tolist(),
+            }))
+            self.assertEqual(runtime.load_info["channel_labels"], EXPECTED_LABELS)
             runtime.append(raw[:, :749], 749)
             await asyncio.sleep(0.06)
             self.assertEqual(len(rows), 0)
             runtime.append(raw[:, 749:], 750)
             await wait_until(lambda: len(rows) == 1)
-            np.testing.assert_array_equal(calls[0][1], raw.T)
+            expected = vendor[[0, 12, 20, 13, 11, 21, 14, 10, 22, 1, 8]].T
+            np.testing.assert_array_equal(calls[0][1], expected)
             for _ in range(6):
                 runtime.append(np.ones((11, 10)), runtime.sample_end + 10)
                 await asyncio.sleep(0.045)
@@ -243,13 +255,18 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(EVENT_CUE_LEFT, codes)
             self.assertNotIn(EVENT_CUE_RIGHT, codes)
             self.assertTrue(session["feedback_config"]["mock"])
+            self.assertEqual(session["protocol"]["channel_labels"], EXPECTED_LABELS)
+            self.assertEqual(session["feedback_config"]["load_info"]["channel_labels"], EXPECTED_LABELS)
+            self.assertEqual(session["raw_uv"].shape[1], len(EXPECTED_LABELS))
             for trial in session["trials"]:
                 feedback = session["feedback"][session["feedback"]["trial_id"] == trial["trial_id"]]
                 self.assertGreater(len(feedback), 0)
                 self.assertTrue(np.all(feedback["window_start_sample"] >= trial["cue_start_sample"]))
                 self.assertTrue(np.all(feedback["window_end_sample"] <= trial["trial_end_sample"]))
                 self.assertTrue(np.all(feedback["window_end_sample"] - feedback["window_start_sample"] == 750))
-            self.assertIn("class_id=-1", (output / "README.md").read_text(encoding="utf-8"))
+            readme = (output / "README.md").read_text(encoding="utf-8")
+            self.assertIn("class_id=-1", readme)
+            self.assertIn(", ".join(EXPECTED_LABELS), readme)
 
     async def test_disconnect_removes_incomplete_learning_trial(self):
         with tempfile.TemporaryDirectory() as temporary:

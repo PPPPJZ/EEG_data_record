@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field
 from config import (
     BREAK_COUNTDOWN_SECONDS,
     BREAK_INSTRUCTION_SECONDS,
+    CHANNEL_LABELS,
     EEGStreamConfig,
     EEG_WS_HOST,
     EEG_WS_PORT,
@@ -1463,10 +1464,13 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--eeg-ws-host", default=EEG_WS_HOST, help="厂家推流监听地址")
     parser.add_argument("--eeg-ws-port", type=int, default=EEG_WS_PORT, help="厂家推流监听端口，与网页端口独立")
-    parser.add_argument("--eeg-channels", type=int, default=EEG_WS_CHANNELS, help="厂家输入通道数，默认 32；显示、保存和模型始终只用选定的 11 路")
+    parser.add_argument(
+        "--eeg-channels", type=int, default=EEG_WS_CHANNELS,
+        help=f"厂家输入通道数，默认 {EEG_WS_CHANNELS}。显示、保存和模型统一按 {', '.join(CHANNEL_LABELS)} 排列",
+    )
     parser.add_argument(
         "--eeg-channel-labels", default=None,
-        help="按厂家 data 行顺序指定通道名（逗号分隔）；32 通道默认使用 YSEEG RAW32 电极名称",
+        help="按厂家 data 行顺序指定全部通道名（逗号分隔）。32 路默认按 YSEEG RAW32，11 路默认按上述输出顺序。其他排列请显式指定",
     )
     parser.add_argument("--eeg-timeout", type=float, default=EEG_WS_TIMEOUT_SECONDS, help="有效 EEG 断流超时秒数")
     parser.add_argument("--teacher-device", default="cuda:0", help="Teacher: cuda:0 / cpu")

@@ -23,7 +23,7 @@ def _read_json_dataset(dataset: h5py.Dataset) -> dict:
 
 
 def load_session(path: str | Path) -> dict[str, Any]:
-    """一次读取完整会话；EEG 数组的形状为 [samples, channels]。"""
+    """读取 [samples, channels] 原始列顺序，历史会话沿用文件内的通道标签。"""
 
     session_path = Path(path).expanduser().resolve()
     with h5py.File(session_path, "r") as handle:
@@ -139,6 +139,8 @@ def print_summary(session: dict[str, Any]) -> None:
     print(f"Date: {metadata['experiment_date']}")
     print(f"Mode: {metadata.get('experiment_mode', 'pure_MI')}")
     print(f"EEG shape: {session['raw_uv'].shape}")
+    if labels := session["protocol"].get("channel_labels"):
+        print(f"EEG channels (file order): {', '.join(labels)}")
     print(f"Events: {len(session['events'])}")
     print(f"Trials: {len(session['trials'])}")
     if "coverage" in quality:

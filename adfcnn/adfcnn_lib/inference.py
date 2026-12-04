@@ -38,7 +38,11 @@ class Predictor:
                     f"teacher 文件的 {key} 与此代码版本不兼容；"
                     "请使用当前脑电帽 11 通道数据重新训练 Teacher"
                 )
-        self.preprocessing = PreprocessingConfig(**payload["preprocessing_config"])
+        preprocessing = payload.get("preprocessing_config")
+        # 即使张量形状相同，空间卷积的权重也只适用于训练时的电极及顺序。
+        if not isinstance(preprocessing, dict) or not preprocessing.get("channel_names"):
+            raise ValueError("Teacher 缺少训练通道顺序，请使用当前脑电帽 11 通道数据重新训练 Teacher")
+        self.preprocessing = PreprocessingConfig(**preprocessing)
         self.model_config = ModelConfig(**payload["model_config"])
         self.device = resolve_device(device)
         self.model = ADFCNN(self.model_config)
@@ -46,7 +50,7 @@ class Predictor:
         self.model.to(self.device).eval()
 
     def predict(self, raw_uv: np.ndarray) -> int:
-        """输入原始 (750, 11) uV，返回 0=左手或 1=右手。"""
+        """按 self.preprocessing.channel_names 输入原始 (750, 11) uV，返回 0=左手或 1=右手。"""
         return self.predict_details(raw_uv).class_id
 
     @torch.inference_mode()

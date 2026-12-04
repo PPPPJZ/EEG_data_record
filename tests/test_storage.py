@@ -127,6 +127,11 @@ class SessionWriterTest(unittest.TestCase):
             )
 
             self.assertEqual(session["status"], "complete")
+            labels = ["F3", "Fz", "F4", "C3", "Cz", "C4", "P3", "Pz", "P4", "Fp1", "Fp2"]
+            self.assertEqual(session["protocol"]["channel_labels"], labels)
+            acquisition = session["protocol"]["acquisition"]
+            self.assertEqual(acquisition["teacher_channel_labels"], labels)
+            self.assertEqual(acquisition["selected_source_channels"], [1, 13, 21, 14, 12, 22, 15, 11, 23, 2, 9])
             self.assertEqual(session["raw_uv"].shape, (500, CHANNEL_COUNT))
             np.testing.assert_allclose(session["raw_uv"], raw.T)
             self.assertIsNone(session["filtered_uv"])
@@ -136,11 +141,12 @@ class SessionWriterTest(unittest.TestCase):
             self.assertTrue(bool(session["trials"][0]["completed"]))
             self.assertEqual(whole_trial.shape, (500, CHANNEL_COUNT))
             self.assertEqual(motor_imagery.shape, (250, CHANNEL_COUNT))
-            self.assertTrue((output_dir / "README.md").is_file())
+            self.assertIn(", ".join(labels), (output_dir / "README.md").read_text(encoding="utf-8"))
             with h5py.File(output_dir / "motor_imagery.h5", "r") as handle:
                 self.assertIn("protocol/json", handle)
                 self.assertIn("events/table", handle)
                 self.assertIn("quality", handle)
+                self.assertEqual(list(handle["eeg"].attrs["channel_labels"]), labels)
                 self.assertNotIn("eeg/filtered_uv", handle)
                 self.assertEqual(handle.attrs["schema_version"], "1.4")
 

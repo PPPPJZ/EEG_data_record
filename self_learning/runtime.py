@@ -12,6 +12,7 @@ from typing import Callable
 
 import numpy as np
 
+from adfcnn.adfcnn_lib.config import CHANNEL_NAMES
 from .control import CHANNELS, ControlConfig, CursorController, RawRingBuffer, WINDOW_SAMPLES
 
 SAMPLE_RATE_HZ = 250
@@ -110,6 +111,7 @@ class FeedbackRuntime:
             "model_path": self.model_path,
             "load_and_warmup_ms": (time.perf_counter() - started) * 1000,
             "raw_window_shape": [WINDOW_SAMPLES, CHANNELS], "sample_rate_hz": SAMPLE_RATE_HZ,
+            "channel_labels": list(CHANNEL_NAMES),
             "preprocessing": (
                 asdict(self.predictor.preprocessing) if not self.mock else {"mock": True}
             ),

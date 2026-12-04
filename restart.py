@@ -10,6 +10,7 @@ import h5py
 import numpy as np
 
 import config as constants
+from adfcnn.adfcnn_lib.channels import validate_channel_layout
 from experiment import SessionConfig, TrialPlan
 from storage import EVENT_DTYPE, TRIAL_DTYPE, HAPTIC_COMMAND_DTYPE, FEEDBACK_DTYPE
 
@@ -89,7 +90,7 @@ class ResumeInfo:
             self.protocol["channel_count"] != stream.channels
             or self.protocol["channel_labels"] != list(stream.channel_labels)
         ):
-            raise ValueError("原文件通道数或顺序与当前 EEG 配置不一致，请按原配置启动服务")
+            raise ValueError("原文件通道数或顺序与当前 EEG 配置不一致，请新建会话")
         acquisition = self.protocol.get("acquisition", {})
         source = acquisition.get("source", "simulated" if self.metadata["runtime"]["demo"] else "ble")
         if source != ("simulated" if demo else "websocket"):
@@ -193,9 +194,17 @@ def parse_resume_path(value: str) -> ResumeInfo:
             }
             if any(protocol[k] != v for k, v in expected_signal.items()):
                 raise ValueError("文件的采样率、通道、单位或显示滤波设置与当前采集程序不兼容")
+            # 同为 11 列的历史文件可能使用不同电极。续采会回退未完成的 trial，
+            # 因此在只读阶段核对协议、实际列标签和源行号，避免混写。
+            if "channel_labels" not in root["eeg"].attrs:
+                raise ValueError("缺少 /eeg 通道标签，无法确认列顺序，请新建会话")
+            try:
+                validate_channel_layout(protocol, root["eeg"])
+            except ValueError as exc:
+                raise ValueError(
+                    f"仅能续采当前 {constants.CHANNEL_COUNT} 通道配置的文件，请新建会话。{exc}"
+                ) from exc
             channels = protocol["channel_count"]
-            if channels != constants.CHANNEL_COUNT or tuple(protocol["channel_labels"]) != constants.CHANNEL_LABELS:
-                raise ValueError("本分支仅支持固定顺序的脑电帽 11 通道文件，不能续采旧 8/32 通道文件")
             for key, dtype in (("trials/table", TRIAL_DTYPE), ("events/table", EVENT_DTYPE),
                                ("haptics/commands", HAPTIC_COMMAND_DTYPE)):
                 dataset = root[key]
@@ -269,6 +278,10 @@ def parse_resume_path(value: str) -> ResumeInfo:
                 feedback = json.loads(root["self_learning/config_json"][()])
                 ControlConfig(**feedback["config"])
                 load = feedback["load_info"]
+                labels = protocol["channel_labels"]
+                if (load.get("channel_labels", labels) != labels
+                        or load.get("preprocessing", {}).get("channel_names", labels) != labels):
+                    raise ValueError("原实验 Teacher 的通道顺序与 EEG 不一致，不能续采")
                 if not load["mock"] and (not load["sha256"] or not Path(config.teacher_model_path).is_file()):
                     raise ValueError("原 Teacher 文件不存在，请先恢复原路径的模型文件")
                 if root["self_learning/feedback"].dtype != FEEDBACK_DTYPE or root["self_learning/feedback"].maxshape != (None,):

@@ -13,10 +13,17 @@ python app.py
 本阶段接收厂家 WebSocket EEG，不连接震动手环。默认 teacher 设备为 `cuda:0`；
 CPU 调试可用 `python app.py --teacher-device cpu`。
 
-本分支统一使用脑电帽 11 路：`F3、Fz、F4、T3、C3、Cz、C4、T4、P3、Pz、P4`。
-接收端完成选取，显示、保存和模型输入均按此顺序；无需额外配置 Teacher 通道映射。
-厂家来源行号写入 H5 `protocol/json` 的 `acquisition.selected_source_channels`。
-必须使用当前 11 通道数据训练的 Teacher，旧 8 通道权重会被拒绝。
+波形、H5 和 Teacher 输入均按以下顺序使用 11 路脑电。
+
+`F3、Fz、F4、C3、Cz、C4、P3、Pz、P4、Fp1、Fp2`
+
+接收端按名称选取并排序。默认厂家 32 路输入对应第
+`1、13、21、14、12、22、15、11、23、2、9` 行（从 1 开始）。
+实际行号记录在 H5 `protocol/json` 的 `acquisition.selected_source_channels`。
+
+开始自主学习前，请用含上述电极的有标签数据按 [ADFCNN 说明](../adfcnn/README.md)
+重新训练 Teacher，并在设备检查时确认模型就绪。旧 8 路权重和含 T3、T4 的旧 11 路权重
+均不兼容。仅保存旧 11 路的 H5 缺少 Fp1、Fp2，不能靠改名补齐。
 
 设备检查页只显示上述 11 路（可滚动）。右上模型指示灯只有在 teacher 加载及预热成功
 后变绿；模型错误或无有效 EEG 信号时禁止开始。点击模型测试，会逐条处理
@@ -71,7 +78,8 @@ raw_uv 为厂家接收值的 float32 表示，不额外滤波或乘旧 ADC 系�
 厂家上游是否滤波需在厂家程序中确认。
 self_learning 的 `trials/table.class_id=-1` 表示未知，不是模型预测标签；
 `cue_start_sample` 表示想象控制开始，`cue_end_sample` 与其相同（无箭头）。
-新增 `self_learning/config_json` 保存模型哈希、配置与测试结果，
+`self_learning/config_json` 保存模型哈希、配置与测试结果，`load_info.channel_labels`
+记录实际输入列顺序（模拟模式也会记录）。
 `self_learning/feedback` 保存每次窗口索引、概率、平滑值、速度、位置、
 耗时和时间。`control_elapsed_s` 使用高精度时钟，相对当前 trial 控制开始。
 所有窗口右边界为 exclusive。`load_session()` 返回 `feedback` 和 `feedback_config`。
@@ -98,7 +106,8 @@ python -B -m unittest discover -s tests -v
 模拟模式可通过 `--time-scale 0.2` 加速，真实设备禁止时间缩放。
 ADFCNN 自身测试请从 `adfcnn` 目录运行 `python -B -m unittest discover -s tests -v`。
 
-2026-11-22 脑电帽 11 路实测：Windows、Python 3.11.17、RTX 5060 Laptop GPU、
+以下为 2026-11-22 旧电极配置的历史实测。新配置需要另行验证。
+当时使用 Windows、Python 3.11.17、RTX 5060 Laptop GPU、
 PyTorch 2.11.0+cu128。2 个实采 trial 得到 `(4000,11)` H5，直接读取并完成
 1 epoch GPU 短训练与 checkpoint 保存加载。FeedbackRuntime 复用 Predictor，
 完成 10 次预热和 10 条随机窗口测速：平均 2.78 ms、最大 3.64 ms；

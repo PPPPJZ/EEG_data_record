@@ -13,7 +13,10 @@ import h5py
 import numpy as np
 import torch
 from adfcnn_lib.checkpoint import save_teacher
-from adfcnn_lib.config import ModelConfig, PreprocessingConfig, RESULTS_SEED, TrainingConfig
+from adfcnn_lib.config import (
+    CHECKPOINT_VERSION, MODEL_VERSION, PREPROCESSING_VERSION, ModelConfig,
+    PreprocessingConfig, RESULTS_SEED, TrainingConfig,
+)
 from adfcnn_lib.data import (
     SessionData, load_session, make_folds, split_four_train_one_test,
 )
@@ -25,6 +28,8 @@ from adfcnn_lib.training import train_all, train_fold
 # 测试参数配置区：短训、CPU、临时目录，不修改正式实验默认值。
 TEST_SEED = 19
 TEST_TRIALS = 10
+EXPECTED_CHANNELS = ("F3", "Fz", "F4", "C3", "Cz", "C4", "P3", "Pz", "P4", "Fp1", "Fp2")
+OLD_CHANNELS = ("F3", "Fz", "F4", "T3", "C3", "Cz", "C4", "T4", "P3", "Pz", "P4")
 TEST_TRAINING = TrainingConfig(
     epochs=3, batch_size=4, device="cpu"
 )
@@ -73,6 +78,7 @@ class PipelineTests(unittest.TestCase):
 
     def test_completed_trials_labels_and_shuffle_stay_aligned(self) -> None:
         session = self.session
+        self.assertEqual(session.preprocessing.channel_names, EXPECTED_CHANNELS)
         self.assertEqual(session.inputs.shape, (10, 1, 11, 750))
         self.assertEqual(session.summary["excluded_trials"], 2)
         self.assertEqual(session.summary["class_counts"], [5, 5])
@@ -135,10 +141,42 @@ class PipelineTests(unittest.TestCase):
     def test_mismatched_channel_order_fails(self) -> None:
         with h5py.File(self.path, "r+") as source:
             protocol = json.loads(source["protocol/json"][()].decode())
-            protocol["channel_labels"].reverse()
-            del source["protocol/json"]
-            source.create_dataset("protocol/json", data=json.dumps(protocol))
-        with self.assertRaisesRegex(ValueError, "通道顺序"):
+        for labels in (EXPECTED_CHANNELS[::-1], OLD_CHANNELS):
+            with self.subTest(labels=labels):
+                protocol["channel_labels"] = labels
+                with h5py.File(self.path, "r+") as source:
+                    source["protocol/json"][()] = json.dumps(protocol)
+                with self.assertRaisesRegex(ValueError, "通道顺序"):
+                    load_session(self.path)
+
+    def test_channel_metadata_must_agree_with_protocol(self) -> None:
+        acquisition = {
+            "source_channel_labels": EXPECTED_CHANNELS[::-1],
+            "selected_source_channels": list(range(11, 0, -1)),
+            "teacher_channel_labels": EXPECTED_CHANNELS,
+        }
+        with h5py.File(self.path, "r+") as source:
+            protocol = json.loads(source["protocol/json"][()])
+            protocol["acquisition"] = acquisition
+            source["protocol/json"][()] = json.dumps(protocol)
+            source["eeg"].attrs["channel_labels"] = np.asarray(EXPECTED_CHANNELS, dtype="S")
+        np.testing.assert_array_equal(load_session(self.path).inputs, self.session.inputs)
+        for key, value in (
+            ("teacher_channel_labels", OLD_CHANNELS),
+            ("selected_source_channels", list(range(1, 12))),
+            ("selected_source_channels", [*range(11, 1, -1), 0]),
+        ):
+            with self.subTest(key=key, value=value):
+                protocol["acquisition"] = {**acquisition, key: value}
+                with h5py.File(self.path, "r+") as source:
+                    source["protocol/json"][()] = json.dumps(protocol)
+                with self.assertRaisesRegex(ValueError, "通道顺序"):
+                    load_session(self.path)
+        with h5py.File(self.path, "r+") as source:
+            protocol["acquisition"] = acquisition
+            source["protocol/json"][()] = json.dumps(protocol)
+            source["eeg"].attrs["channel_labels"] = np.asarray(OLD_CHANNELS, dtype="S")
+        with self.assertRaisesRegex(ValueError, "/eeg"):
             load_session(self.path)
 
     def test_old_headband_and_full_cap_layouts_are_rejected(self) -> None:
@@ -156,12 +194,25 @@ class PipelineTests(unittest.TestCase):
 
     def test_old_teacher_requests_retraining_before_loading_weights(self) -> None:
         checkpoint = Path(self.temporary.name) / "old_teacher.pt"
-        torch.save({
-            "checkpoint_version": 1, "model_version": "adfcnn_750_v1",
-            "preprocessing_version": "raw_uv_fir40_window_zscore_v1",
-        }, checkpoint)
-        with self.assertRaisesRegex(ValueError, "11 通道数据重新训练"):
-            Predictor(checkpoint, device="cpu")
+        for version in ("adfcnn_750_v1", "adfcnn_cap11_750_v2"):
+            with self.subTest(version=version):
+                torch.save({
+                    "checkpoint_version": CHECKPOINT_VERSION, "model_version": version,
+                    "preprocessing_version": PREPROCESSING_VERSION,
+                }, checkpoint)
+                with self.assertRaisesRegex(ValueError, "11 通道数据重新训练"):
+                    Predictor(checkpoint, device="cpu")
+
+    def test_teacher_requires_explicit_matching_channel_names(self) -> None:
+        checkpoint = Path(self.temporary.name) / "wrong_layout.pt"
+        for config in ({}, {"channel_names": OLD_CHANNELS}, {"channel_names": EXPECTED_CHANNELS[::-1]}):
+            with self.subTest(config=config):
+                torch.save({
+                    "checkpoint_version": CHECKPOINT_VERSION, "model_version": MODEL_VERSION,
+                    "preprocessing_version": PREPROCESSING_VERSION, "preprocessing_config": config,
+                }, checkpoint)
+                with self.assertRaisesRegex(ValueError, "通道顺序"):
+                    Predictor(checkpoint, device="cpu")
 
     def test_less_than_five_trials_per_class_fails(self) -> None:
         with self.assertRaisesRegex(ValueError, "每类至少"):
@@ -296,7 +347,7 @@ class PipelineTests(unittest.TestCase):
             redirect_stdout(output),
         ):
             teacher.main()
-        self.assertEqual(output.getvalue(), f"Model: {checkpoint}\n")
+        self.assertEqual(output.getvalue(), f"Model: {checkpoint.resolve()}\n")
         self.assertTrue(checkpoint.is_file())
 
 

@@ -10,9 +10,9 @@ TEACHER_SEED = 42
 N_FOLDS = 5
 TEACHER_FILENAME = "adfcnn_teacher.pt"
 CHECKPOINT_VERSION = 1
-MODEL_VERSION = "adfcnn_cap11_750_v2"
+MODEL_VERSION = "adfcnn_cap11_750_v3"
 PREPROCESSING_VERSION = "raw_uv_fir40_window_zscore_v1"
-CHANNEL_NAMES = ("F3", "Fz", "F4", "T3", "C3", "Cz", "C4", "T4", "P3", "Pz", "P4")
+CHANNEL_NAMES = ("F3", "Fz", "F4", "C3", "Cz", "C4", "P3", "Pz", "P4", "Fp1", "Fp2")
 
 @dataclass(frozen=True)
 class PreprocessingConfig:

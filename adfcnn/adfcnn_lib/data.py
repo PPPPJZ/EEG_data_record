@@ -6,6 +6,7 @@ from pathlib import Path
 import h5py
 import numpy as np
 from sklearn.model_selection import StratifiedKFold
+from .channels import validate_channel_layout
 from .config import LOAD_SHUFFLE_SEED, N_FOLDS, PreprocessingConfig
 from .preprocessing import preprocess_window
 
@@ -49,10 +50,7 @@ def load_session(
         metadata = read_json(source, "metadata/json")
         if protocol.get("sample_rate_hz") != config.sampling_rate_hz:
             raise ValueError("H5 采样率必须为 250 Hz")
-        if protocol.get("channel_count") != len(config.channel_names):
-            raise ValueError("H5 必须包含脑电帽选定的 11 个通道")
-        if tuple(protocol.get("channel_labels", [])) != config.channel_names:
-            raise ValueError(f"H5 通道顺序必须为 {', '.join(config.channel_names)}")
+        validate_channel_layout(protocol, source["eeg"])
         if protocol.get("signal_unit") != config.signal_unit:
             raise ValueError("H5 原始信号单位必须为 uV")
         expected_codes = {str(i): name for i, name in enumerate(config.class_names)}

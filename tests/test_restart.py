@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import tempfile
 import unittest
@@ -20,7 +21,7 @@ from config import (
     EVENT_BREAK_INSTRUCTION_START, EVENT_BREAK_MONITOR_START, EVENT_BREAK_END,
 )
 from experiment import create_session_config, build_trial_sequence, build_trial_plans
-from load_session import load_session
+from load_session import load_session, print_summary
 from restart import parse_resume_path
 from storage import SessionWriter, write_session_readme
 from test_pipeline import wait_until
@@ -148,6 +149,58 @@ class RestartStorageTest(unittest.TestCase):
                     root["protocol/json"][()] = json.dumps(protocol)
                 with self.assertRaisesRegex(ValueError, "11 通道"):
                     parse_resume_path(str(path))
+
+    def test_previous_11_channels_remain_readable_but_cannot_resume(self):
+        old = ["F3", "Fz", "F4", "T3", "C3", "Cz", "C4", "T4", "P3", "Pz", "P4"]
+        with tempfile.TemporaryDirectory() as temp:
+            path = fixture(Path(temp) / "old", completed=1, total=2)
+            with h5py.File(path, "r+") as root:
+                protocol = json.loads(root["protocol/json"][()])
+                protocol["channel_labels"] = old
+                protocol["acquisition"].update(source_channel_labels=old, teacher_channel_labels=old)
+                root["protocol/json"][()] = json.dumps(protocol)
+                root["eeg"].attrs.modify("channel_labels", old)
+            readme = path.with_name("README.md")
+            before = digest(path), digest(readme)
+            session = load_session(path)
+            self.assertEqual(session["protocol"]["channel_labels"], old)
+            with patch("sys.stdout", new_callable=io.StringIO) as output:
+                print_summary(session)
+                self.assertIn(", ".join(old), output.getvalue())
+            with self.assertRaisesRegex(ValueError, "11 通道"):
+                parse_resume_path(str(path))
+            self.assertEqual((digest(path), digest(readme)), before)
+
+    def test_resume_checks_eeg_column_labels_before_rollback(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = fixture(Path(temp) / "columns", completed=1, total=2)
+            for missing in (False, True):
+                with h5py.File(path, "r+") as root:
+                    attrs = root["eeg"].attrs
+                    if missing:
+                        del attrs["channel_labels"]
+                    else:
+                        attrs.modify("channel_labels", attrs["channel_labels"][::-1])
+                before = digest(path)
+                with self.assertRaisesRegex(ValueError, "通道"):
+                    parse_resume_path(str(path))
+                self.assertEqual(digest(path), before)
+
+    def test_resume_rejects_mismatched_feedback_channels(self):
+        with tempfile.TemporaryDirectory() as temp:
+            config = create_session_config(
+                subject_id="LEARN", experiment_date="2026-10-20", description="",
+                left_trials=0, right_trials=0, learning_trials=1, experiment_mode="self_learning",
+                mock_teacher=True, output_dir=temp,
+            )
+            plans = build_trial_plans(build_trial_sequence(config), experiment_mode="self_learning")
+            labels = list(EEGStreamConfig().channel_labels)
+            writer = SessionWriter(config, plans, demo=True, feedback_metadata={
+                "config": {}, "load_info": {"mock": True, "channel_labels": labels[::-1]},
+            })
+            writer.finalize(status="incomplete", actual_duration_s=0, malformed_packets_at_end=0)
+            with self.assertRaisesRegex(ValueError, "Teacher.*通道"):
+                parse_resume_path(str(writer.path))
 
     def test_saved_teacher_hash_checked_before_model_load(self):
         from self_learning.runtime import FeedbackRuntime
